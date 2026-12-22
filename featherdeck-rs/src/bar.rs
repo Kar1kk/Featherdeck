@@ -418,7 +418,7 @@ pub fn set_hidden(hidden: bool) {
 /// Zmieniło się aktywne okno: pasek Windows ma być widoczny tylko przy Starcie i wyszukiwaniu.
 pub fn foreground_changed() {
     if with_bar(|_| ()).is_some() {
-        taskbar::hide_again();
+        taskbar::only_with_start();
     }
 }
 

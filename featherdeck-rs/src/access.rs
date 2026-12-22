@@ -210,10 +210,16 @@ const CORNER: f64 = 4.0;
 /// Czy kursor jest przy środku górnej krawędzi albo przy rogu z kreską, nie dalej niż `depth` pikseli.
 pub fn at_top(p: POINT, m: RECT, depth: i32) -> bool {
     let at = (p.x - m.left) as f64 * 100.0 / (m.right - m.left).max(1) as f64;
-    (0..depth).contains(&(p.y - m.top)) && {
+    at_middle(p, m, depth) || (0..depth).contains(&(p.y - m.top)) && {
         let (left, right) = bar::lines();
-        (TOP_ZONE.0..=TOP_ZONE.1).contains(&at) || left && at <= CORNER || right && at >= 100.0 - CORNER
+        left && at <= CORNER || right && at >= 100.0 - CORNER
     }
+}
+
+/// Sam środek górnej krawędzi, bez rogów.
+pub fn at_middle(p: POINT, m: RECT, depth: i32) -> bool {
+    let at = (p.x - m.left) as f64 * 100.0 / (m.right - m.left).max(1) as f64;
+    (0..depth).contains(&(p.y - m.top)) && (TOP_ZONE.0..=TOP_ZONE.1).contains(&at)
 }
 
 /// Czy punkt leży w pasie `depth` pikseli przy krawędzi monitora, w podanej części jej długości (od–do w %).
@@ -287,7 +293,7 @@ pub fn poll(hwnd: HWND) {
         (open, reveal, show_top)
     });
     if top {
-        crate::show_top(true);
+        crate::touch_top(at_middle(p, m, soft));
     }
     if open {
         side::open_by_mouse();

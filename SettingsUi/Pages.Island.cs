@@ -15,7 +15,7 @@ internal sealed partial class SettingsWindow
             ("hide", "Hidden", "Nothing on the screen"),
             ("show", "Always visible", "The whole island, on top of your windows")));
         p.Section();
-        p.Note("Push the mouse against the middle of the top edge and everything slides in. Shortcuts work, too. While you drag a file, a small bar waits there: move the file onto it and the shelf opens.");
+        p.Note("Push the mouse against the middle of the top edge: a thin line opens the whole island at once, a hidden one slides in first. Shortcuts work, too. While you drag a file, a small bar waits there: move the file onto it and the shelf opens.");
         p.Section("Top corners when you don't use them");
         var options = new[] { ("Thin line", "line"), ("Hidden", "hide"), ("Always visible", "show") };
         p.Choice("Left corner", "Chat button and desktops.", options, () => l.LeftRest, v => { l.LeftRest = v; Changed(); });

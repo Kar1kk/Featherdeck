@@ -45,7 +45,7 @@ settings window.
 
 | Where | What |
 |---|---|
-| Push the mouse against the middle of the top screen edge: the island slides in. Rest the mouse on it | music with synced lyrics, or the clock and weather; CPU, RAM, GPU and network; clipboard history; a shelf for files; Claude Code sessions |
+| Push the mouse against the middle of the top screen edge: the thin line opens into the whole island. If you set it to hidden, it slides in first; then rest the mouse on it | music with synced lyrics, or the clock and weather; CPU, RAM, GPU and network; clipboard history; a shelf for files; Claude Code sessions |
 | **Win+Alt+N**, a click on the date, or the top of the right screen edge | right panel: Wi-Fi and Bluetooth (the arrow on each opens a list of networks or devices, where you connect and disconnect), night light, do not disturb, dark mode, the glass (transparency) effect of Windows; volume, also per app; monitor brightness; night light strength; power plans; notifications; calendar, tasks and a focus timer |
 | **Win+Alt+A**, or "Chat" on the island | chat in the island with AI agents: a local model in Ollama, Claude (the installed Claude Code CLI), or any service with an OpenAI-compatible API. Paste, drop or pick images to send them too. The shortcut puts the cursor in the text box; after opening with the mouse, click the box |
 | Desktop | a large clock, calendar, weather, system stats, tasks and the current song behind all windows; pick what you want or hide it all |

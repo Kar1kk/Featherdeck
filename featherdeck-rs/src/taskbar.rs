@@ -192,16 +192,20 @@ pub fn hide() {
     }
 }
 
-/// Otwarcie Startu albo wyszukiwania pokazuje pasek i Windows sam go już nie chowa: zostawałby do wysunięcia przy krawędzi.
-pub fn hide_again() {
+/// Pasek jest widoczny tylko przy otwartym Starcie albo wyszukiwaniu. Ukrytego okna Windows sam nie wysunie,
+/// a pokazanego sam nie schowa: wysuwałoby się potem przy krawędzi.
+pub fn only_with_start() {
     unsafe {
         let front = GetForegroundWindow();
         let bars = taskbars();
-        // Pasek z fokusem jest właśnie klikany; schowa go następna zmiana okna.
-        if !bars.iter().any(|&h| IsWindowVisible(h).as_bool()) || bars.contains(&front) {
+        if !is_cloaked(front) && window_exe(front).is_some_and(|exe| is_start(&exe)) {
+            for h in bars {
+                let _ = ShowWindowAsync(h, SW_SHOWNA);
+            }
             return;
         }
-        if !is_cloaked(front) && window_exe(front).is_some_and(|exe| is_start(&exe)) {
+        // Pasek z fokusem jest właśnie klikany; schowa go następna zmiana okna.
+        if !bars.iter().any(|&h| IsWindowVisible(h).as_bool()) || bars.contains(&front) {
             return;
         }
     }

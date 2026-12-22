@@ -85,6 +85,7 @@ const TOP_AWAY: Duration = Duration::from_millis(400); // po odjechaniu kursora
 const TOP_PREVIEW: Duration = Duration::from_millis(3000); // po starcie i zmianie ustawień, żeby było wiadomo, gdzie jest
 const HOVER_DELAY: u32 = 120; // przelot myszy przez górę ekranu nie rozwija wyspy
 const LEAVE_DELAY: u32 = 250;
+const EDGE_DELAY: u32 = 600; // otwarta od krawędzi: tyle ma kursor, żeby na nią zjechać
 const CALL_DELAY: u32 = 3000; // wyspa otwarta spoza niej, bez klawiatury: tyle czeka na kursor
 
 static ICON_ICO: &[u8] = include_bytes!("../../Assets/featherdeck.ico");
@@ -382,6 +383,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut t);
                     with_app(|a| a.tracking = true);
+                } else if cursor_above_shape(hwnd) {
+                    SetTimer(Some(hwnd), TIMER_LEAVE, LEAVE_DELAY, None);
                 } else {
                     set_open(false);
                 }
@@ -698,6 +701,17 @@ fn top_hides() -> bool {
 
 fn top_tucked() -> bool {
     with_app(|a| a.tuck && !a.shown && !a.hidden) == Some(true)
+}
+
+/// Kursor dotknął górnej krawędzi. Z kreski od razu wyrasta cała karta: na pigułkę trzeba by celować drugi raz.
+fn touch_top(middle: bool) {
+    match with_app(|a| (a.hwnd, a.rest)) {
+        Some((hwnd, Rest::Line)) if middle => {
+            set_open(true);
+            unsafe { SetTimer(Some(hwnd), TIMER_LEAVE, EDGE_DELAY, None) };
+        }
+        _ => show_top(true),
+    }
 }
 
 fn show_top(shown: bool) {
@@ -1021,6 +1035,15 @@ fn button_down() -> bool {
     return tests::BUTTON.get();
     #[cfg(not(test))]
     access::mouse_down()
+}
+
+/// Kursor przy samej krawędzi, nad kartą: wyspa wisi trochę niżej, więc okna pod nim nie ma, a nikt od niej nie odjechał.
+fn cursor_above_shape(hwnd: HWND) -> bool {
+    let (Some(p), Some(shape)) = (cursor(), with_app(|a| a.island.shape)) else { return false };
+    let (m, scale) = (side::monitor(hwnd).rcMonitor, unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0);
+    let gap = ((TOP_GAP + 2.0) * scale) as i32;
+    let half = ((shape.right - shape.left) / 2.0 * scale) as i32;
+    access::at_middle(p, m, gap) || (0..gap).contains(&(p.y - m.top)) && (p.x - (m.left + m.right) / 2).abs() <= half
 }
 
 /// Czy kursor leży w kształcie narysowanym w ostatniej klatce. Liczone geometrycznie, bo testy trafienia
@@ -1811,8 +1834,14 @@ pub mod tests {
         assert!(visible() && through() && height() == island::THIN_H, "kreska przepuszcza kliknięcia");
         cursor(mid, m.top);
         wait(300);
-        assert!(!through() && height() == island::PILL_H, "dotknięta wraca do pigułki");
+        let open = || with_app(|a| a.open) == Some(true);
+        let leave = || unsafe { SendMessageW(hwnd, WM_TIMER, Some(WPARAM(TIMER_LEAVE)), None) };
+        assert!(!through() && open() && height() > island::PILL_H, "z kreski od razu cała karta");
+        leave();
+        assert!(open(), "kursor dalej przy krawędzi, nad kartą");
         cursor(mid, m.top + 500);
+        leave();
+        assert!(!open(), "odjechał, nie wchodząc na kartę");
         wait(600);
         assert!(through() && height() == island::THIN_H);
         APP.set(None);

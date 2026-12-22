@@ -676,8 +676,7 @@ fn levels(q: &quick::State) -> Vec<LevelRow> {
         let name = if q.screens.len() > 1 { trf!("Jasność · {}", "Brightness · {}", s.name) } else { tr("Jasność", "Brightness").into() };
         out.push(LevelRow { level: Level::Screen(i as u8), icon: icons::LIGHT_MODE, name, v: s.level, muted: false });
     }
-    // Także przy wyłączonym: ruch suwaka pokazuje siłę na chwilę, więc da się ją dobrać przed włączeniem.
-    if let Some(v) = q.warmth {
+    if let Some(v) = q.warmth.filter(|_| q.night == Some(true)) {
         out.push(LevelRow { level: Level::Night, icon: icons::NIGHTLIGHT, name: tr("Siła światła nocnego", "Night light strength").into(), v, muted: false });
     }
     out
@@ -901,7 +900,7 @@ mod tests {
     fn sample() -> (quick::State, Vec<Note>, Tools) {
         let plan = |id: u128, name: &str| system::Plan { id: GUID::from_u128(id), name: name.into() };
         let q = quick::State {
-            name: "Jan Kowalski".into(), wifi: Some(true), ssid: Some("Domowa 5G".into()), bluetooth: Some(true), dnd: Some(false), night: Some(false), warmth: Some(0.35),
+            name: "Jan Kowalski".into(), wifi: Some(true), ssid: Some("Domowa 5G".into()), bluetooth: Some(true), dnd: Some(false), night: Some(true), warmth: Some(0.35),
             dark: true, awake: false, icons: true, autohide: Some(false), glass: true, volume: Some((0.62, false)), mic: Some((0.8, true)),
             screens: vec![quick::Screen { name: "Monitor A".into(), level: 0.7 }, quick::Screen { name: "Monitor B".into(), level: 0.35 }],
             plans: vec![plan(1, "Cichy"), plan(2, "Oszczędny"), plan(3, "Balans"), plan(4, "Wydajny"), plan(5, "Maksymalny")],
@@ -953,6 +952,17 @@ mod tests {
 
     fn mouse(hover: Option<Act>) -> Mouse {
         Mouse { hover, ..Default::default() }
+    }
+
+    #[test]
+    fn sila_swiatla_tylko_przy_wlaczonym() {
+        let mut q = sample().0;
+        let shown = |q: &quick::State| levels(q).iter().any(|l| l.level == Level::Night);
+        assert!(shown(&q));
+        for night in [Some(false), None] {
+            q.night = night;
+            assert!(!shown(&q), "{night:?}");
+        }
     }
 
     #[test]

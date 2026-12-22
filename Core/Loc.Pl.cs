@@ -125,8 +125,8 @@ internal static class LocPl
         ["Nothing on the screen"] = "Nic nie ma na ekranie",
         ["Always visible"] = "Zawsze widać",
         ["The whole island, on top of your windows"] = "Cała wyspa, nad Twoimi oknami",
-        ["Push the mouse against the middle of the top edge and everything slides in. Shortcuts work, too. While you drag a file, a small bar waits there: move the file onto it and the shelf opens."] =
-            "Dosuń mysz do środka górnej krawędzi, a wszystko się wysunie. Skróty też działają. Gdy przeciągasz plik, czeka tam mały pasek: najedź na niego plikiem, a otworzy się półka.",
+        ["Push the mouse against the middle of the top edge: a thin line opens the whole island at once, a hidden one slides in first. Shortcuts work, too. While you drag a file, a small bar waits there: move the file onto it and the shelf opens."] =
+            "Dosuń mysz do środka górnej krawędzi: z cienkiej kreski otworzy się od razu cała wyspa, a schowana najpierw się wysunie. Skróty też działają. Gdy przeciągasz plik, czeka tam mały pasek: najedź na niego plikiem, a otworzy się półka.",
         ["Top corners when you don't use them"] = "Górne rogi, gdy ich nie używasz",
         ["Left corner"] = "Lewy róg",
         ["Chat button and desktops."] = "Przycisk czatu i pulpity.",

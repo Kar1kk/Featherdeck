@@ -673,10 +673,16 @@ mod tests {
         until("koniec odpowiedzi", || !last().1);
         assert!(last().0.ends_with("wychodzi 6."));
 
+        // Suwak siły światła nocnego jest tylko przy włączonym świetle.
+        let toggle = || press(panel(), at(spot(Act::Switch(Switch::Night)).unwrap(), 0.5));
+        until("przełącznik światła nocnego", || spot(Act::Switch(Switch::Night)).is_some() && quick::state().night == Some(false));
+        pump(300); // dojechanie panelu i odczyt monitorów, który dokłada suwaki nad tym
+        assert!(spot(Act::Level(Level::Night)).is_none());
+        toggle();
         // Siła światła nocnego: ciągnięcie i kółko zapisują od razu z podglądem, a po chwili podgląd znika i siła zostaje.
         until("suwak światła nocnego", || spot(Act::Level(Level::Night)).is_some());
-        pump(300); // dojechanie panelu i odczyt monitorów, który dokłada suwaki nad tym
-        assert_eq!((night(), quick::state().night), ((4910, false), Some(false)));
+        pump(300);
+        assert_eq!((night(), quick::state().night), ((4910, false), Some(true)));
         let bar = spot(Act::Level(Level::Night)).unwrap();
         send(panel(), WM_LBUTTONDOWN, 1, at(bar, 0.2));
         send(panel(), WM_MOUSEMOVE, 1, at(bar, 0.5));
@@ -687,8 +693,10 @@ mod tests {
         send(panel(), WM_MOUSEWHEEL, 120 << 16, ((p.y as isize) << 16) | p.x as u16 as isize);
         until("krok kółkiem", || night() == (3744, true));
         until("koniec podglądu po kółku", || night() == (3744, false));
-        assert_eq!(quick::state().on(Switch::Night), Some(false), "samo światło dalej wyłączone");
+        assert_eq!(quick::state().on(Switch::Night), Some(true), "samo światło dalej włączone");
         with(|s| shot::save(&s.canvas, "91-calosc-panel"));
+        toggle();
+        until("suwak znika razem ze światłem", || spot(Act::Level(Level::Night)).is_none());
 
         // Pole zadania ma własną klawiaturę: litery nie trafiają do szkicu czatu.
         press(panel(), at(spot(Act::Tab(right::Tab::Todo)).unwrap(), 0.5));
