@@ -110,7 +110,7 @@ internal sealed partial class SettingsWindow
                 ("medium", "Medium", "Like the Windows taskbar"),
                 ("large", "Large", "Big icons, easy to hit")));
             p.Section();
-            p.Toggle("Hide the dock automatically", "Windows can use its space. Rest the mouse at the edge near the dock's place to bring it back.",
+            p.Toggle("Hide the dock automatically", "Maximized windows use the whole screen. Rest the mouse at the edge near the dock's place to bring it back. Off: the dock is always visible and windows leave room for it.",
                 () => l.DockAutoHide, v => { l.DockAutoHide = v; Edited(); });
         });
         Part(false, () =>

@@ -118,7 +118,7 @@ impl Options {
             side: match text(h!("DockSide")).as_str() { "left" => Side::Left, "right" => Side::Right, _ => Side::Bottom },
             shape: match text(h!("Shape")).as_str() { "attached" => Shape::Attached, "islands" => Shape::Islands, _ => Shape::Floating },
             size: match text(h!("DockSize")).as_str() { "small" => Size::Small, "large" => Size::Large, _ => Size::Medium },
-            auto_hide: flag(h!("DockAutoHide"), false),
+            auto_hide: flag(h!("DockAutoHide"), true),
             chat: left && flag(h!("ShowChat"), true),
             desktops: match text(h!("Desktops")).as_str() { _ if !left => Desktops::None, "numbers" => Desktops::Numbers, "none" => Desktops::None, _ => Desktops::Dots },
             tray: (right || in_dock) && flag(h!("ShowTray"), true),
@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn braki_i_zle_wartosci_to_dawny_wyglad() {
         let usual = Options {
-            mode: Mode::Windows, side: Side::Bottom, shape: Shape::Floating, size: Size::Medium, auto_hide: false,
+            mode: Mode::Windows, side: Side::Bottom, shape: Shape::Floating, size: Size::Medium, auto_hide: true,
             chat: true, desktops: Desktops::Dots, tray: true, status: true, only_running: false, mark: Mark::Line,
             in_dock: false, align: Align::Middle, spacing: 0, back: 100, rest: [Rest::Line, Rest::Hide, Rest::Hide],
         };
@@ -497,9 +497,9 @@ mod tests {
         assert_eq!(parse(r#"{"Taskbar":"dock"}"#), Options { mode: Mode::Dock, ..usual }, "plik sprzed tych ustawień");
         assert_eq!(parse(r#"{"Taskbar":"boczny","DockSide":"top","Shape":"","DockSize":"XL","Desktops":"Dots","RunningMark":"ą","TopCorners":"x","DockAlign":"left","IconSpacing":-5,"BarOpacity":900}"#), usual, "złe wartości");
         assert_eq!(parse(r#"{"Taskbar":1,"DockSide":true,"Shape":null,"DockSize":[],"DockAutoHide":"true","ShowChat":0,"Desktops":{},"ShowTray":"nie","ShowStatus":null,"OnlyRunning":1,"RunningMark":2,"TopCorners":0,"TrayInDock":"tak","DockAlign":[],"IconSpacing":"4","BarOpacity":null,"IslandRest":1,"LeftRest":"x","RightRest":null}"#), usual, "złe typy");
-        let all = r#"{"Taskbar":"top","DockSide":"right","Shape":"islands","DockSize":"large","DockAutoHide":true,"ShowChat":false,"Desktops":"numbers","ShowTray":false,"ShowStatus":false,"OnlyRunning":true,"RunningMark":"highlight","TopCorners":"none","TrayInDock":true,"DockAlign":"end","IconSpacing":8,"BarOpacity":40,"IslandRest":"show","LeftRest":"line","RightRest":"show"}"#;
+        let all = r#"{"Taskbar":"top","DockSide":"right","Shape":"islands","DockSize":"large","DockAutoHide":false,"ShowChat":false,"Desktops":"numbers","ShowTray":false,"ShowStatus":false,"OnlyRunning":true,"RunningMark":"highlight","TopCorners":"none","TrayInDock":true,"DockAlign":"end","IconSpacing":8,"BarOpacity":40,"IslandRest":"show","LeftRest":"line","RightRest":"show"}"#;
         assert_eq!(parse(all), Options {
-            mode: Mode::Top, side: Side::Right, shape: Shape::Islands, size: Size::Large, auto_hide: true,
+            mode: Mode::Top, side: Side::Right, shape: Shape::Islands, size: Size::Large, auto_hide: false,
             chat: false, desktops: Desktops::Numbers, tray: false, status: false, only_running: true, mark: Mark::Highlight,
             in_dock: false, align: Align::End, spacing: 8, back: 40, rest: [Rest::Show, Rest::Line, Rest::Show],
         });

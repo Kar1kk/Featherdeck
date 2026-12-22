@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>Featherdeck</AssemblyName>
     <RootNamespace>Wyspa</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\featherdeck.ico</ApplicationIcon>
     <StartupObject>Wyspa.Program</StartupObject>

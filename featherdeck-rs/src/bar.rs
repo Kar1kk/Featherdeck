@@ -200,6 +200,11 @@ impl Strip {
         Ok(w)
     }
 
+    /// Pokazuje chowany pasek na chwilę, dopóki kursor do niego nie zajrzy.
+    fn announce(&mut self) {
+        (self.shown, self.away) = (true, Some(Instant::now() + crate::TOP_PREVIEW));
+    }
+
     fn auto_hides(&self) -> bool {
         self.form.hides
     }
@@ -333,7 +338,11 @@ fn apply(island: HWND, opt: Options) {
                     WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     w!("Featherdeck.Strip"), w!("Featherdeck.Strip"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None,
                 )?;
-                strips.push(Strip::new(Form::new(kind, &opt), hwnd)?);
+                let mut s = Strip::new(Form::new(kind, &opt), hwnd)?;
+                if kind == Kind::Dock {
+                    s.announce(); // pasek Windows właśnie znika, więc musi być widać, co jest zamiast niego
+                }
+                strips.push(s);
             }
             let watcher = Watcher::new(strips[0].hwnd);
             let status = watcher.read();
@@ -1208,7 +1217,7 @@ mod tests {
             for (side, edge) in [("bottom", ABE_BOTTOM), ("left", ABE_LEFT), ("right", ABE_RIGHT)] {
                 for shape in ["floating", "attached", "islands"] {
                     let name = format!("{side} {size} {shape}");
-                    let o = options(&format!(r#"{{"Taskbar":"dock","DockSide":"{side}","DockSize":"{size}","Shape":"{shape}"}}"#));
+                    let o = options(&format!(r#"{{"Taskbar":"dock","DockSide":"{side}","DockSize":"{size}","Shape":"{shape}","DockAutoHide":false}}"#));
                     let all = strips(&o, M);
                     let (f, area) = (all[2].form, all[2].area);
                     let thick = match shape { "floating" => h + 8, "attached" => h, _ => f.slot as i32 + 8 + 8 };
@@ -1232,7 +1241,7 @@ mod tests {
             }
         }
         let form = |json: &str, kind| Form::new(kind, &options(json));
-        assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true}"#, Kind::Dock).reserve(), None, "chowany dok nie zabiera miejsca");
+        assert_eq!(form(r#"{"Taskbar":"dock"}"#, Kind::Dock).reserve(), None, "domyślnie dok się chowa i nie zabiera miejsca");
         assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true,"LeftRest":"show"}"#, Kind::Left).reserve(), Some(56.0), "a górne paski dalej tak");
         let hidden = form(r#"{"Taskbar":"dock"}"#, Kind::Left);
         assert_eq!((hidden.reserve(), hidden.band()), (None, Some(56.0)), "chowana góra oddaje miejsce oknom, ale boczny dok staje pod nią");
@@ -1289,7 +1298,7 @@ mod tests {
         let m = RECT { left: 0, top: 0, right: 1000, bottom: 1000 };
         let dock = |json: &str, area| zone(&Form::new(Kind::Dock, &options(json)), area, m);
         let area = RECT { left: 940, top: 400, right: 1000, bottom: 700 };
-        assert_eq!(dock(r#"{"DockSide":"right"}"#, area), (Side::Right, 40.0, 70.0));
+        assert_eq!(dock(r#"{"DockSide":"right","DockAutoHide":false}"#, area), (Side::Right, 40.0, 70.0));
         assert_eq!(dock(r#"{"DockSide":"right","DockAutoHide":true}"#, area), (Side::Right, 25.0, 75.0), "krótki dok i tak łatwo znaleźć");
         let long = RECT { left: 100, top: 940, right: 900, bottom: 1000 };
         assert_eq!(dock(r#"{"DockAutoHide":true}"#, long), (Side::Bottom, 10.0, 90.0));

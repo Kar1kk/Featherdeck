@@ -94,7 +94,7 @@ public sealed class LayoutSettings
     /// <summary>small | medium | large</summary>
     public string DockSize { get; set; } = "medium";
     /// <summary>Dok wysuwa się po dojechaniu kursorem do krawędzi i nie zajmuje miejsca na ekranie.</summary>
-    public bool DockAutoHide { get; set; }
+    public bool DockAutoHide { get; set; } = true;
     public bool ShowChat { get; set; } = true;
     /// <summary>Pulpity wirtualne: dots | numbers | none</summary>
     public string Desktops { get; set; } = "dots";

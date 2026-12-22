@@ -210,8 +210,8 @@ internal static class LocPl
         ["Large"] = "Duża",
         ["Big icons, easy to hit"] = "Duże ikony, łatwo w nie trafić",
         ["Hide the dock automatically"] = "Automatycznie chowaj dok",
-        ["Windows can use its space. Rest the mouse at the edge near the dock's place to bring it back."] =
-            "Okna mogą zająć jego miejsce. Zatrzymaj mysz przy krawędzi w miejscu doku, żeby wrócił.",
+        ["Maximized windows use the whole screen. Rest the mouse at the edge near the dock's place to bring it back. Off: the dock is always visible and windows leave room for it."] =
+            "Zmaksymalizowane okna zajmują cały ekran. Zatrzymaj mysz przy krawędzi w miejscu doku, żeby wrócił. Wyłączone: dok widać zawsze, a okna zostawiają na niego miejsce.",
         ["Running apps"] = "Uruchomione aplikacje",
         ["Longer for the app in use"] = "Dłuższa przy aplikacji w użyciu",
         ["Dot"] = "Kropka",

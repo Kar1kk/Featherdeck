@@ -115,7 +115,8 @@ Right-click the tray icon, or run `dist\Featherdeck.exe --settings`. **Ctrl+F** 
   (OpenAI, OpenRouter, Gemini, LM Studio, llama.cpp). Each agent has its own conversation, and the page says where its messages go.
 - **Island**: thin line, hidden or always visible, separately for the island and both top corners; five looks of the song
   progress bar and four shapes of the play button.
-- **Dock & tray**: Windows taskbar, dock or top bar. With the dock you can turn off one or both top corners, or move the tray
+- **Dock & tray**: Windows taskbar, dock or top bar. The dock hides by default, so maximized windows use the whole screen; you can keep it
+  always visible instead. With the dock you can turn off one or both top corners, or move the tray
   and status icons into the dock. Also: place, position, shape, size, spacing, background opacity, auto-hide, and which icons to show.
 - **Widgets**: what shows on the wallpaper, on which side and screen, size, card background, clock style; one switch hides everything.
 - **Hide in apps**: hide in games and full-screen apps, plus your own lists of apps where Featherdeck always or never hides.
