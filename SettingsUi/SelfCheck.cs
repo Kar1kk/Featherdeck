@@ -20,6 +20,9 @@ internal sealed partial class SettingsWindow
         void Is(bool good, string what) { if (!good) { ok = false; Log.Write("TEST ŹLE: " + what); } }
         string Files() => string.Join("|", new[] { Store.SettingsPath, Store.BackupPath }.Select(f => File.Exists(f) ? File.ReadAllText(f) : "-"));
 
+        // Nowy użytkownik: Windows bez zmian, a pogoda bez miejsca, więc nic nie jest wysyłane.
+        Is(new AppSettings() is { Layout: { Taskbar: "windows", HideTop: true }, Palette: { WindowsAccent: false, WindowBorders: false }, Widgets: { WeatherCity: "", WeatherLat: 0, WeatherLon: 0 } }, "zmienione ustawienia domyślne");
+
         // Budowanie spisu i otwieranie wyników niczego nie zapisuje.
         string files = Files(), settings = Store.ToJson(S);
         for (int i = 0; i < 3; i++)

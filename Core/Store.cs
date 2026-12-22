@@ -104,6 +104,7 @@ public static class Store
         if (s.AnimationStyle is not ("snappy" or "bouncy" or "calm")) s.AnimationStyle = "standard";
         if (s.AnimationSpeed is not ("slow" or "fast")) s.AnimationSpeed = "normal";
         if (s.AnimationEntrance is not ("slide" or "fade")) s.AnimationEntrance = "grow";
+        if (s.SongProgress is not ("bars" or "dots" or "glow" or "line")) s.SongProgress = "wave";
         var l = s.Layout;
         if (l.Taskbar is not ("dock" or "top")) l.Taskbar = "windows";
         if (l.DockSide is not ("left" or "right")) l.DockSide = "bottom";
@@ -111,6 +112,10 @@ public static class Store
         if (l.DockSize is not ("small" or "large")) l.DockSize = "medium";
         if (l.Desktops is not ("numbers" or "none")) l.Desktops = "dots";
         if (l.RunningMark is not ("dot" or "highlight")) l.RunningMark = "line";
+        if (l.TopCorners is not ("left" or "right" or "none")) l.TopCorners = "both";
+        if (l.DockAlign is not ("start" or "end")) l.DockAlign = "middle";
+        l.IconSpacing = Math.Clamp(l.IconSpacing, 0, 24);
+        l.BarOpacity = Math.Clamp(l.BarOpacity, 0, 100);
         if (s.Palette.Source != "custom") s.Palette.Source = "wallpaper";
         if (s.Palette.Variant is not ("pastel" or "mixed" or "gray")) s.Palette.Variant = "exact";
         // Nieczytelny kolor znaczy dla wyspy „automatycznie"; okno pokazywałoby go jako różowy.

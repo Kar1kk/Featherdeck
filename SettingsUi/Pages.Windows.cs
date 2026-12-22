@@ -118,6 +118,12 @@ internal sealed partial class SettingsWindow
                 ("fade", "Fade", "Both appear in place")));
         }, () => { });
         Allow();
+        p.Section("Song progress bar on the island");
+        p.Add(MotionTiles("progress", S.SongProgress, id => new ProgressPreview(id), v => S.SongProgress = v,
+            ("wave", "Wave", "A flowing wave"), ("bars", "Bars", "Like an equalizer"), ("dots", "Dots", "Swelling dots"),
+            ("glow", "Glow", "Light runs along the line"), ("line", "Line", "Plain, never moves")));
+        p.Section();
+        p.Note("It moves while music plays and the island is open, with Full animations. When paused it settles down.");
         p.Section("Animations and effects in Windows");
         p.Note("With “Control and element animations in windows” turned off, Featherdeck only fades, too.");
         foreach (var t in SystemTweaks.InGroup(SystemTweaks.Effects)) p.Tweak(t, () => Dispatcher.BeginInvoke(Allow, DispatcherPriority.Background)); // Windows musi najpierw ogłosić zmianę
@@ -125,14 +131,14 @@ internal sealed partial class SettingsWindow
     }
 
     /// <summary>Kafle wyboru; podgląd rusza się raz po najechaniu i po wybraniu.</summary>
-    UniformGrid MotionTiles(string group, string current, Func<string, MotionPreview>? preview, Action<string> set, params (string Id, string Name, string Desc)[] options)
+    UniformGrid MotionTiles(string group, string current, Func<string, IPreview>? preview, Action<string> set, params (string Id, string Name, string Desc)[] options)
     {
         var grid = new UniformGrid { Rows = 1, Margin = new Thickness(-5, 0, -5, 0) };
         foreach (var (id, name, desc) in options)
         {
             var stack = new StackPanel();
             var show = preview?.Invoke(id);
-            if (show != null) stack.Children.Add(show);
+            if (show != null) stack.Children.Add((UIElement)show);
             stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
             stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
             var tile = new RadioButton { GroupName = group, Content = stack, IsChecked = current == id, Margin = new Thickness(5, 0, 5, 0) };

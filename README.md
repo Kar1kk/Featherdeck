@@ -9,7 +9,7 @@ runs while you have it open.
 
 | What is running | Language | Memory | CPU at rest |
 |---|---|---|---|
-| Featherdeck, just started | Rust | **about 18 MB** | 0% |
+| Featherdeck, just started | Rust | **about 20–25 MB** | 0% |
 | Featherdeck, after opening the panel many times | Rust | **about 40 MB** | 0% |
 | Featherdeck, after an hour or more of everyday use | Rust | **about 45–50 MB** | |
 | Settings window, only while it is open | C# | about 170 MB | |
@@ -27,11 +27,14 @@ The island, panel and widgets are in Polish. The settings window is mostly in En
 
 | Where | What |
 |---|---|
-| Hover the island at the top of the screen | music with synced lyrics, or the clock and weather; CPU, RAM, GPU and network; clipboard history; a shelf for files; Claude Code sessions |
+| Push the mouse against the middle of the top screen edge: the island slides in. Hover it | music with synced lyrics, or the clock and weather; CPU, RAM, GPU and network; clipboard history; a shelf for files; Claude Code sessions |
 | **Win+Alt+N**, a click on the date, or the top of the right screen edge | right panel: Wi-Fi and Bluetooth (the arrow on each opens a list of networks or devices, where you connect and disconnect), night light, do not disturb, dark mode; volume, also per app; monitor brightness; night light strength; power plans; notifications; calendar, tasks and a focus timer |
 | **Win+Alt+A**, or "Czat" on the island | chat in the island with a local Gemma model (Ollama) or with Claude (the installed Claude Code CLI). The shortcut puts the cursor in the text box; after opening with the mouse, click the box |
 | Desktop | a large clock, calendar, weather, system stats, tasks and the current song behind all windows; pick what you want or hide it all |
 | Instead of the taskbar (optional) | a dock (bottom, left or right) or a top bar with virtual desktops, apps and tray icons, in three shapes and sizes |
+
+The island and the top corners stay out of the way until you touch the top edge, so they don't cover browser tabs. If you want
+them always visible, change it in Dock & tray → Top of the screen. After a start they show for three seconds.
 
 Featherdeck hides itself in games, in full-screen apps and in any app you add to the list.
 
@@ -73,7 +76,7 @@ $env:RUSTFLAGS = $null
 dotnet publish -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:DebugType=none -o dist
 ```
 
-Include `FONTS.txt` and both licence files from `wyspa-rs/fonts`, because the fonts are inside the exe.
+Include `LICENSE`, and `FONTS.txt` with both licence files from `wyspa-rs/fonts`, because the fonts are inside the exe.
 
 ## Settings
 
@@ -81,16 +84,19 @@ Right-click the tray icon, or run `dist\Featherdeck.exe --settings`. **Ctrl+F** 
 
 - **Weather is off until you choose a place**: Widgets → Weather → Place.
 - **Colors**: wallpaper or your own color, ready-made sets, and separate colors for cards, highlight, background, second
-  accent, clock and logo (tray and settings window; the icon of the .exe stays neutral). By default Featherdeck also changes the **Windows accent color** and the **border of the active window**; both
-  switches are at the bottom of this page. The accent from before the first change is saved in
+  accent, clock and logo (tray and settings window; the icon of the .exe stays neutral). Featherdeck does not change the colors of
+  Windows unless you ask: the switches for the **Windows accent color** and the **border of the active window** are at the bottom of
+  this page and start turned off. The accent from before the first change is saved in
   `%APPDATA%\Featherdeck\akcent-przed-wyspa.txt` and comes back when you turn the switch off. The outline of the selected card in
   Alt+Tab is one of the accent shades, so it has one color together with the Windows accent.
 - **Start with Windows**: the switch at the bottom of the left column.
 - **Panels**: shortcuts for the right panel and the chat, and the active part of the screen edge.
-- **Dock & tray**: Windows taskbar, dock or top bar; the place, shape and size of the dock, auto-hide, and which icons to show.
+- **Dock & tray**: Windows taskbar, dock or top bar, and whether the top of the screen hides. With the dock you can turn off one or both top corners, or move the tray and status
+  icons into the dock. Also: place, position, shape, size, spacing, background opacity, auto-hide, and which icons to show.
 - **Widgets**: what shows on the wallpaper, on which side and screen, size, card background, clock style; one switch hides everything.
 - **Hide in apps**: hide in games and full-screen apps, plus your own lists of apps where Featherdeck always or never hides.
-- **Effects and animations**: Full, Reduced (only fades) or Off; four styles (Standard, Snappy, Bouncy, Calm), speed, and how things open.
+- **Effects and animations**: Full, Reduced (only fades) or Off; four styles (Standard, Snappy, Bouncy, Calm), speed, how things open, and five
+  looks of the song progress bar.
 - The remaining pages change Windows itself (taskbar, Explorer, effects, wallpaper). The original value of each setting
   is saved first, and the last page restores it.
 
@@ -150,4 +156,4 @@ needs no administrator rights. It connects to:
 
 ## License
 
-No license has been chosen yet for Featherdeck's own code. The fonts keep their own licenses.
+[MIT](LICENSE). The two modified fonts keep their own licenses, see Credits.

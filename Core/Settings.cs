@@ -23,6 +23,8 @@ public sealed class AppSettings
     public string AnimationSpeed { get; set; } = "normal";
     /// <summary>Rozwijana wyspa i prawy panel: grow (karta wyrasta z pigułki) | slide (zjeżdża zza krawędzi) | fade (przenika w miejscu).</summary>
     public string AnimationEntrance { get; set; } = "grow";
+    /// <summary>Odtworzona część paska utworu na wyspie: wave | bars | dots | glow | line</summary>
+    public string SongProgress { get; set; } = "wave";
 }
 
 /// <summary>Otwieranie prawego panelu i czatu. Wartości domyślne te same co w wyspa-rs/src/access.rs.</summary>
@@ -76,6 +78,18 @@ public sealed class LayoutSettings
     public bool OnlyRunning { get; set; }
     /// <summary>Znak uruchomionej aplikacji: line | dot | highlight</summary>
     public string RunningMark { get; set; } = "line";
+    /// <summary>Które górne rogi widać obok doku: both | left | right | none. Górny pasek ma zawsze oba, bo w lewym stoją aplikacje.</summary>
+    public string TopCorners { get; set; } = "both";
+    /// <summary>Zasobnik i wskaźniki na końcu doku zamiast w prawym górnym rogu.</summary>
+    public bool TrayInDock { get; set; }
+    /// <summary>Miejsce doku na jego krawędzi: start (od lewej albo od góry) | middle | end</summary>
+    public string DockAlign { get; set; } = "middle";
+    /// <summary>Dodatkowy odstęp między aplikacjami, 0–24.</summary>
+    public double IconSpacing { get; set; }
+    /// <summary>Krycie tła doku i górnych pasków w %.</summary>
+    public double BarOpacity { get; set; } = 100;
+    /// <summary>Wyspa i górne rogi schowane za krawędzią, dopóki kursor nie dotknie środka góry ekranu. Działa w każdym trybie.</summary>
+    public bool HideTop { get; set; } = true;
 }
 
 public sealed class WidgetSettings
@@ -140,12 +154,12 @@ public sealed class PaletteSettings
     public string LogoBackground { get; set; } = "";
     public string LogoCard { get; set; } = "";
 
-    /// <summary>Akcent Windows (pasek, Start, ramki okien, wybrana karta w Alt+Tab) z tej samej palety.</summary>
-    public bool WindowsAccent { get; set; } = true;
+    /// <summary>Akcent Windows (pasek, Start, ramki okien, wybrana karta w Alt+Tab) z tej samej palety. Domyślnie wyłączony: Windows zmienia się dopiero na życzenie.</summary>
+    public bool WindowsAccent { get; set; }
     /// <summary>Własny kolor akcentu Windows; pusty = automatycznie.</summary>
     public string WindowsAccentColor { get; set; } = "";
     /// <summary>Ramka aktywnego okna w kolorze primary, pozostałych przygaszona (jak w Hyprlandzie).</summary>
-    public bool WindowBorders { get; set; } = true;
+    public bool WindowBorders { get; set; }
 }
 
 /// <summary>Kolory generatora tapety: tło i trzy „plamy" światła.</summary>

@@ -9,7 +9,7 @@ use crate::{
     motion::{self, DEFAULT, FAST, FX, Value, WM_FRAME},
     side,
     status::{self, Status, Watcher},
-    taskbar::{self, Apps, Desktops, Mark, Mode, Options, Shape, Side, Size},
+    taskbar::{self, Align, Apps, Desktops, Mark, Mode, Options, Shape, Side, Size},
     tray,
     ui::*,
 };
@@ -83,8 +83,18 @@ struct Form {
     gap: f32,
     icon: f32,
     rad: f32,
+    /// Której strony trzyma się pasek, gdy zmienia długość: 0 początku, 0,5 środka, 1 końca.
+    align: f32,
+    /// Dodatkowy odstęp między programami.
+    spacing: f32,
+    /// Krycie tła.
+    back: f32,
     /// Czy zajmuje miejsce na ekranie.
     reserves: bool,
+    /// Czy chowa się za krawędź: dok sam, a górne paski razem z wyspą.
+    hides: bool,
+    /// Czy na górnych paskach w ogóle coś jest.
+    top: bool,
 }
 
 impl Form {
@@ -98,10 +108,13 @@ impl Form {
             (ABE_TOP, PILL_H - 2.0 * IN, IN, if kind == Kind::Right { 16.0 } else { 20.0 }, PILL_H / 2.0)
         };
         // Górne paski, na których nic nie ma, nie trzymają pustego pasa nad oknami.
-        let top = o.mode == Mode::Top || o.chat || o.desktops != Desktops::None || o.tray || o.status;
+        let top = o.mode == Mode::Top || o.chat || o.desktops != Desktops::None || (o.tray || o.status) && !o.in_dock;
         Self {
             kind, edge, shape: o.shape, mark: o.mark, h: slot + 2.0 * pad, pad, slot, gap: if islands { 2.0 * pad + GROUP_GAP } else { GROUP_GAP }, icon, rad,
-            reserves: if kind == Kind::Dock { !o.auto_hide } else { top },
+            align: match (kind, o.align) { (Kind::Left, _) | (Kind::Dock, Align::Start) => 0.0, (Kind::Dock, Align::Middle) => 0.5, _ => 1.0 },
+            spacing: o.spacing as f32, back: o.back as f32 / 100.0,
+            reserves: if kind == Kind::Dock { !o.auto_hide } else { top && !o.hide_top },
+            hides: if kind == Kind::Dock { o.auto_hide } else { o.hide_top }, top,
         }
     }
 
@@ -123,6 +136,11 @@ impl Form {
         self.reserves.then_some(self.out() + self.h + GAP)
     }
 
+    /// Pas, który górne paski zajmują, gdy je widać; boczny dok staje pod nim także wtedy, gdy są schowane.
+    fn band(&self) -> Option<f32> {
+        self.top.then_some(self.out() + self.h + GAP)
+    }
+
     /// Układ poziomy ↔ pionowy.
     fn turn(&self, r: Rect) -> Rect {
         if self.vertical() { Rect { left: r.top, top: r.left, right: r.bottom, bottom: r.right } } else { r }
@@ -131,7 +149,7 @@ impl Form {
     /// Zmniejszony tak, żeby wszystkie pola zmieściły się na długości `room`.
     fn fit(self, items: &[(Item, Look)], room: f32) -> Self {
         let k = (room / place(items, &self).1).min(1.0);
-        Self { h: self.h * k, pad: self.pad * k, slot: self.slot * k, gap: self.gap * k, icon: self.icon * k, rad: self.rad * k, ..self }
+        Self { h: self.h * k, pad: self.pad * k, slot: self.slot * k, gap: self.gap * k, spacing: self.spacing * k, icon: self.icon * k, rad: self.rad * k, ..self }
     }
 }
 
@@ -148,7 +166,7 @@ struct Strip {
     reserved: Option<(RECT, i32)>,
     /// Długość paska, na jaką było okno w ostatniej klatce.
     room: f32,
-    /// Chowany dok: czy ma być widać i ile go jest za krawędzią.
+    /// Chowany pasek: czy ma być widać i ile go jest za krawędzią.
     shown: bool,
     hidden: Value,
     away: Option<Instant>,
@@ -162,7 +180,7 @@ impl Strip {
     fn new(form: Form, hwnd: HWND) -> Result<Self> {
         Ok(Self {
             form, hwnd, canvas: Canvas::new()?, mouse: Default::default(), tracking: false, icons: HashMap::new(), reserved: None, room: 0.0,
-            shown: false, hidden: Value::at(if form.dock() && !form.reserves { travel(&form) } else { 0.0 }), away: None, area: RECT::default(), cut: POINT::default(),
+            shown: false, hidden: Value::at(if form.hides { travel(&form) } else { 0.0 }), away: None, area: RECT::default(), cut: POINT::default(),
         })
     }
 
@@ -179,9 +197,8 @@ impl Strip {
         Ok(w)
     }
 
-    /// Dok, który sam się chowa.
     fn auto_hides(&self) -> bool {
-        self.form.dock() && !self.form.reserves
+        self.form.hides
     }
 
     /// Punkt z komunikatu myszy we współrzędnych rysunku.
@@ -217,7 +234,7 @@ impl Strip {
     }
 }
 
-/// Droga chowanego doku za krawędź.
+/// Droga chowanego paska za krawędź.
 fn travel(f: &Form) -> f32 {
     f.out() + f.h + SHADOW
 }
@@ -274,6 +291,11 @@ pub fn reload(island: HWND) {
 }
 
 impl Bar {
+    /// Numer paska z zasobnikiem i wskaźnikami: prawy róg albo dok, który jest zawsze ostatni. Komunikaty o nich i tak przychodzą do prawego rogu.
+    fn tray_strip(&self) -> usize {
+        if self.opt.in_dock { self.strips.len() - 1 } else { 0 }
+    }
+
     fn restyle(&mut self, opt: Options) {
         if self.opt.size != opt.size {
             self.apps.forget_icons();
@@ -394,6 +416,12 @@ pub fn redraw_all() {
     }
 }
 
+fn redraw_tray() {
+    if let Some(i) = with_bar(|b| b.tray_strip()) {
+        redraw(i);
+    }
+}
+
 fn redraw(i: usize) {
     with_bar(|b| {
         if let Err(e) = render(b, i) {
@@ -428,7 +456,7 @@ pub fn dock_zone() -> Option<(Side, f64, f64)> {
 }
 
 /// Dok na stałe zajmuje tyle, na ile jest długi. Schowany wysuwa się z całej środkowej połowy krawędzi: krótkiego
-/// trudno byłoby szukać na ślepo, a rogi zostają dla prawego panelu.
+/// trudno byłoby szukać na ślepo. Dosunięty do rogu wysuwa się też z niego, ale prawy górny róg zostaje dla prawego panelu.
 fn zone(f: &Form, area: RECT, m: RECT) -> (Side, f64, f64) {
     let (side, from, to, len) = match f.edge {
         ABE_LEFT => (Side::Left, area.top - m.top, area.bottom - m.top, m.bottom - m.top),
@@ -438,12 +466,35 @@ fn zone(f: &Form, area: RECT, m: RECT) -> (Side, f64, f64) {
     let empty = area == RECT::default();
     let part = |v: i32| v as f64 * 100.0 / len.max(1) as f64;
     let (from, to) = if empty { (50.0, 50.0) } else { (part(from), part(to)) };
-    if f.reserves { (side, from, to) } else { (side, from.min(25.0), to.max(75.0)) }
+    if f.reserves {
+        return (side, from, to);
+    }
+    let first = if f.align > 0.0 { 25.0 } else if side == Side::Right { 10.0 } else { 0.0 };
+    (side, from.min(first), to.max(if f.align == 1.0 { 100.0 } else { 75.0 }))
 }
 
 /// Ile pikseli przy prawej krawędzi zajmuje na stałe dok; prawy panel staje obok niego.
 pub fn right_inset() -> i32 {
     with_dock(|s, _| if s.form.edge == ABE_RIGHT && s.form.reserves { s.area.right - s.area.left } else { 0 }).unwrap_or(0)
+}
+
+/// Wysokość górnych pasków w DIP, także schowanych; prawy panel zaczyna się pod nimi.
+pub fn top_inset() -> f32 {
+    with_bar(|b| b.strips.first().and_then(|s| s.form.band())).flatten().unwrap_or(0.0)
+}
+
+/// Górne paski wysuwają się i chowają razem z wyspą.
+pub fn show_top(shown: bool) {
+    let n = with_bar(|b| {
+        b.strips.iter_mut().filter(|s| !s.form.dock()).for_each(|s| s.shown = shown);
+        b.strips.len()
+    });
+    (0..n.unwrap_or(0).min(2)).for_each(redraw);
+}
+
+/// Czy na którymś górnym pasku coś widać.
+pub fn has_top() -> bool {
+    with_bar(|b| b.strips.iter().any(|s| !s.form.dock() && s.area != RECT::default())) == Some(true)
 }
 
 pub fn reveal() {
@@ -497,30 +548,15 @@ fn render(b: &mut Bar, i: usize) -> Result<()> {
     let (kind, opt) = (b.strips[i].form.kind, b.opt);
     let scale = unsafe { GetDpiForWindow(b.island) } as f32 / 96.0;
     let mut items: Vec<(Item, Look)> = Vec::new();
-    match kind {
-        Kind::Right => {
-            tray::prune();
-            if opt.tray {
-                tray::ICONS.with_borrow(|v| {
-                    let shown = v.iter().enumerate().filter(|(_, t)| !t.hidden && !t.icon.is_invalid());
-                    items.extend(shown.map(|(k, t)| (Item::Tray(k), Look::Icon(t.icon, 0))));
-                });
-            }
-            if opt.status {
-                items.extend(b.status.glyphs().into_iter().map(|(k, g)| (Item::Status(k), Look::Glyph(g))));
-            }
+    if kind == Kind::Left {
+        if opt.chat {
+            items.push((Item::Chat, Look::Glyph(icons::AUTO_AWESOME)));
         }
-        Kind::Left => {
-            if opt.chat {
-                items.push((Item::Chat, Look::Glyph(icons::AUTO_AWESOME)));
-            }
-            if opt.desktops != Desktops::None {
-                let (count, current) = desktops::state();
-                let look = |k| if opt.desktops == Desktops::Numbers { Look::Number(k + 1, k == current) } else { Look::Desktop(k == current) };
-                items.extend((0..count).map(|k| (Item::Desktop(k), look(k))));
-            }
+        if opt.desktops != Desktops::None {
+            let (count, current) = desktops::state();
+            let look = |k| if opt.desktops == Desktops::Numbers { Look::Number(k + 1, k == current) } else { Look::Desktop(k == current) };
+            items.extend((0..count).map(|k| (Item::Desktop(k), look(k))));
         }
-        Kind::Dock => {}
     }
     if kind == Kind::Dock || (kind == Kind::Left && opt.mode == Mode::Top) {
         let px = (b.strips[i].form.icon * scale).round() as i32;
@@ -533,6 +569,18 @@ fn render(b: &mut Bar, i: usize) -> Result<()> {
             items.push((Item::App(k), Look::Icon(b.apps.icon(k, px), state)));
         }
     }
+    if i == b.tray_strip() {
+        tray::prune();
+        if opt.tray {
+            tray::ICONS.with_borrow(|v| {
+                let shown = v.iter().enumerate().filter(|(_, t)| !t.hidden && !t.icon.is_invalid());
+                items.extend(shown.map(|(k, t)| (Item::Tray(k), Look::Icon(t.icon, 0))));
+            });
+        }
+        if opt.status {
+            items.extend(b.status.glyphs().into_iter().map(|(k, g)| (Item::Status(k), Look::Glyph(g))));
+        }
+    }
     // Numer pola to miejsce na liście, a program albo ikona zasobnika ma zostać sobą także po usunięciu sąsiada.
     let ids = motion::ids(items.iter().map(|&(item, _)| match item {
         Item::App(k) => motion::key(&b.apps.list[k].key),
@@ -540,7 +588,7 @@ fn render(b: &mut Bar, i: usize) -> Result<()> {
         other => motion::key(other),
     }));
     let mon = monitor(b.island);
-    let top = b.strips[0].form.reserve();
+    let top = b.strips[0].form.band();
     b.strips[i].show(&items, &ids, (mon, top), scale)
 }
 
@@ -577,13 +625,15 @@ impl Strip {
         let w = self.frame(&f, items, ids, scale)?;
 
         let size = self.canvas.size();
-        let at = |far: i32, len: i32| (above + far - len) / 2;
+        // Pod górnymi paskami odstęp już jest.
+        let start = if f.vertical() && top.is_some() { above } else { above + px(GAP) } - px(SHADOW);
+        let at = |far: i32, len: i32| if f.align == 0.5 { (above + far - len) / 2 } else if f.align == 0.0 { start } else { far - px(GAP) + px(SHADOW) - len };
         let (out, h) = (f.out(), f.h);
         let (x, y) = match f.edge {
             ABE_LEFT => (mon.left + px(out - SHADOW) - px(gone), at(below, size.cy)),
             ABE_RIGHT => (mon.right - px(out + h + SHADOW) + px(gone), at(below, size.cy)),
             ABE_BOTTOM => (at(below, size.cx), mon.bottom - px(out + h + SHADOW) + px(gone)),
-            _ => (if f.kind == Kind::Right { mon.right - px(out + w + SHADOW) } else { mon.left + px(out - SHADOW) }, mon.top + px(out - SHADOW)),
+            _ => (if f.kind == Kind::Right { mon.right - px(out + w + SHADOW) } else { mon.left + px(out - SHADOW) }, mon.top + px(out - SHADOW) - px(gone)),
         };
         let s = px(SHADOW);
         self.area = match f.edge {
@@ -596,7 +646,7 @@ impl Strip {
         let part = if gone == 0.0 {
             RECT { left: 0, top: 0, right: size.cx, bottom: size.cy }
         } else {
-            RECT { left: (mon.left - x).max(0), top: 0, right: size.cx.min(mon.right - x), bottom: size.cy.min(mon.bottom - y) }
+            RECT { left: (mon.left - x).max(0), top: (mon.top - y).max(0), right: size.cx.min(mon.right - x), bottom: size.cy.min(mon.bottom - y) }
         };
         self.cut = POINT { x: part.left, y: part.top };
         self.canvas.present_part(self.hwnd, POINT { x: x + part.left, y: y + part.top }, part, alpha)?;
@@ -604,7 +654,7 @@ impl Strip {
             let new = self.auto_hides() && !IsWindowVisible(self.hwnd).as_bool();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             if new {
-                crate::dim::raise(); // wysunięty dok wchodzi nad przyciemnienie
+                crate::dim::raise(); // wysunięty pasek wchodzi nad przyciemnienie
             }
         }
         Ok(())
@@ -621,8 +671,7 @@ fn draw(
     let p = &c.pal;
     let (cells, full) = place(items, f);
     let w = c.motion.to("pasek", full, DEFAULT.size(6.0));
-    // Pasek trzyma się swojej krawędzi ekranu, dok środka; położenia pól liczą się od niej.
-    let align = match kind { Kind::Left => 0.0, Kind::Dock => 0.5, Kind::Right => 1.0 };
+    let align = f.align; // położenia pól liczą się od strony, której trzyma się pasek
     let cells: Vec<Rect> = cells.into_iter().zip(items).zip(ids).map(|((r, (item, _)), id)| {
         m.hits.push(*item, f.turn(Rect { left: r.left + (room - full) * align, right: r.right + (room - full) * align, ..r }));
         let x = c.motion.to((id, "x"), r.left - full * align, DEFAULT) + room * align;
@@ -632,7 +681,7 @@ fn draw(
     let (body, rad) = (rect(SHADOW + (room - w) * align, SHADOW, w, h), f.rad);
     let sheet = f.turn(body);
     match f.shape {
-        Shape::Floating => c.sheet(sheet, rad, p.surface)?,
+        Shape::Floating => c.sheets(&[sheet], rad, p.surface, f.back)?,
         Shape::Attached => {
             // Tło sięga za krawędź ekranu, więc zaokrąglone zostają tylko rogi od środka.
             let (mut all, mut seen) = (body, rect(0.0, 0.0, room + 2.0 * SHADOW, h + 2.0 * SHADOW));
@@ -649,7 +698,7 @@ fn draw(
                 Kind::Right => (seen.right, all.right) = (body.right + out, body.right + out + rad),
                 Kind::Dock => {}
             }
-            c.clip(f.turn(seen), || c.sheet(f.turn(all), rad, p.surface))?;
+            c.clip(f.turn(seen), || c.sheets(&[f.turn(all)], rad, p.surface, f.back))?;
         }
         Shape::Islands => {
             let mut all: Vec<Rect> = Vec::new();
@@ -663,17 +712,19 @@ fn draw(
                     (last.right, last.bottom) = (r.right + side, r.bottom + f.pad);
                 }
             }
-            c.sheets(&all, rad, p.surface)?;
+            c.sheets(&all, rad, p.surface, f.back)?;
         }
     }
-    // Tło grupy: pulpity w chipie koloru użytkownika, wskaźniki w jednej jasnej pigułce.
-    let group = |of: fn(&Item) -> bool| {
-        let mut it = items.iter().zip(&cells).filter(|(i, _)| of(&i.0)).map(|(_, r)| *r);
-        it.next().map(|first| Rect { right: it.last().unwrap_or(first).right, ..first })
-    };
     // Zamknięty program albo ikona gaśnie na swoim dawnym miejscu.
     let shown = ids.iter().copied().zip(cells.iter().copied()).collect();
     c.mask(sheet, rad, || c.motion.ghosts(c, "pola", sheet, shown))?;
+    // Zasobnik i wskaźniki w doku są mniejsze od programów.
+    let cells: Vec<Rect> = items.iter().zip(cells).map(|((item, _), r)| if small(f, item) { center(r, f.slot * SMALL_SLOT) } else { r }).collect();
+    // Tło grupy: pulpity w chipie koloru użytkownika, wskaźniki w jednej jasnej pigułce.
+    let group = |of: fn(&Item) -> bool| {
+        let mut it = items.iter().zip(&cells).filter(|(i, _)| of(&i.0)).map(|(_, r)| *r);
+        it.next().map(|first| it.last().map_or(first, |last| Rect { right: last.right, bottom: last.bottom, ..first }))
+    };
     if let Some(r) = group(|i| matches!(i, Item::Desktop(_))) {
         c.fill(Rect { left: r.left - DESK_OUT, right: r.right + DESK_OUT, ..r }, 99.0, p.card, 1.0)?;
     }
@@ -705,7 +756,8 @@ fn draw(
                 c.text(&n.to_string(), STRONG, r, mix(p.on_card, on, k), seen * lerp(lerp(0.75, 1.0, heat.0), 1.0, k), MID)?;
             }
             Look::Icon(hicon, state) => {
-                let rad = if dock { f.slot * 14.0 / 44.0 } else { 99.0 };
+                let app = matches!(item, Item::App(_));
+                let rad = if dock && app { f.slot * 14.0 / 44.0 } else { 99.0 };
                 let active = c.motion.flag((id, "aktywna"), *state == 2).1;
                 if f.mark == Mark::Highlight {
                     let running = c.motion.to((id, "uruchomiona"), (*state == 1) as u8 as f32, FX);
@@ -720,14 +772,15 @@ fn draw(
                 if let Some(bmp) = old.get(&key).cloned().or_else(|| c.bitmap_from_icon(*hicon).ok()) {
                     // W doku ikona ustępuje miejsca znakowi przy krawędzi ekranu.
                     let (dx, dy) = match f.edge {
-                        _ if f.mark == Mark::Highlight => (0.0, 0.0),
+                        _ if f.mark == Mark::Highlight || !app => (0.0, 0.0),
                         ABE_BOTTOM => (0.0, -2.0),
                         ABE_LEFT => (2.0, 0.0),
                         ABE_RIGHT => (-2.0, 0.0),
                         _ => (0.0, 0.0),
                     };
-                    let at = center(r, f.icon);
-                    c.image(&bmp, rect(at.left + dx, at.top + dy, f.icon, f.icon), 0.0, seen)?;
+                    let size = if small(f, &item) { f.icon.min(16f32.max(f.icon * 0.5)) } else { f.icon };
+                    let at = center(r, size);
+                    c.image(&bmp, rect(at.left + dx, at.top + dy, size, size), 0.0, seen)?;
                     used.insert(key, bmp);
                 }
                 // Znak od strony krawędzi ekranu, na górnym pasku pod ikoną. Kreska aktywnej aplikacji jest dłuższa i jasna.
@@ -753,7 +806,14 @@ fn draw(
 
 /// Czy między sąsiednimi polami kończy się grupa (czat, pulpity, aplikacje, zasobnik). W doku z wysepek każdy program jest osobno.
 fn splits(f: &Form, a: &Item, b: &Item) -> bool {
-    std::mem::discriminant(a) != std::mem::discriminant(b) || f.dock() && f.shape == Shape::Islands
+    std::mem::discriminant(a) != std::mem::discriminant(b) || f.dock() && f.shape == Shape::Islands && matches!(a, Item::App(_))
+}
+
+/// Ikony zasobnika i wskaźniki w doku zajmują tyle pola programu.
+const SMALL_SLOT: f32 = 0.7;
+
+fn small(f: &Form, item: &Item) -> bool {
+    f.dock() && !matches!(item, Item::App(_))
 }
 
 /// Miejsca kolejnych pól i długość paska, w układzie poziomym.
@@ -769,11 +829,14 @@ fn place(items: &[(Item, Look)], f: &Form) -> (Vec<Rect>, f32) {
         } else if k == 0 && desk(item) {
             x += DESK_OUT;
         }
+        if k > 0 && matches!((&items[k - 1].0, item), (Item::App(_), Item::App(_))) {
+            x += f.spacing;
+        }
         let cw = match look {
             Look::Desktop(true) => 34.0,
             Look::Desktop(false) => 18.0,
             Look::Number(..) => 26.0,
-            Look::Glyph(_) | Look::Icon(..) => slot,
+            Look::Glyph(_) | Look::Icon(..) => if small(f, item) { slot * SMALL_SLOT } else { slot },
         };
         cells.push(rect(x, SHADOW + pad, cw, slot));
         x += cw;
@@ -903,7 +966,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     std::mem::replace(&mut b.status, new).glyphs() != new.glyphs()
                 });
                 if changed == Some(true) {
-                    redraw(0);
+                    redraw_tray();
                 }
             }
             WM_TIMER if wp.0 == TIMER_STATUS => reopen_volume(),
@@ -913,11 +976,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => on_click(hwnd, lp, msg),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-            tray::WM_TRAY_CHANGED => {
-                if let Some(i) = index_of(hwnd) {
-                    redraw(i);
-                }
-            }
+            tray::WM_TRAY_CHANGED => redraw_tray(),
             WM_DISPLAYCHANGE | WM_DPICHANGED => redraw_all(),
             WM_STRIP_APPBAR if wp.0 == ABN_STATECHANGE as usize => {
                 SetTimer(Some(hwnd), TIMER_RESERVE, RESERVE_DELAY, None);
@@ -969,9 +1028,12 @@ mod tests {
             (Item::App(k), Look::Icon(unsafe { LoadIconW(None, id) }.unwrap(), state))
         };
         let status = [(status::Kind::Volume, icons::VOLUME_UP), (status::Kind::Network, icons::WIFI), (status::Kind::Notifications, icons::NOTIFICATIONS)];
+        let tray = || (2..5).map(|k| (Item::Tray(k), app(if k == 2 { 3 } else { k }).1)).chain(status.map(|(k, g)| (Item::Status(k), Look::Glyph(g))));
         match kind {
-            Kind::Dock => (0..5).map(app).collect(),
-            Kind::Right => (2..5).map(|k| (Item::Tray(k), app(if k == 2 { 3 } else { k }).1)).chain(status.map(|(k, g)| (Item::Status(k), Look::Glyph(g)))).collect(),
+            Kind::Dock => (0..5).map(app).chain(tray().filter(|_| o.in_dock)).collect(),
+            Kind::Right if !o.tray || o.in_dock => vec![],
+            Kind::Left if !o.chat => vec![],
+            Kind::Right => tray().collect(),
             Kind::Left => {
                 let desk = |k: usize| if o.desktops == Desktops::Numbers { Look::Number(k + 1, k == 1) } else { Look::Desktop(k == 1) };
                 let apps = (0..if o.mode == Mode::Top { 4 } else { 0 }).map(app);
@@ -998,7 +1060,7 @@ mod tests {
     fn show(s: &mut Strip, o: &Options, m: RECT) {
         let items = sample(s.form.kind, o);
         let ids = motion::ids(items.iter().map(|i| i.0));
-        let top = Form::new(Kind::Right, o).reserve();
+        let top = Form::new(Kind::Right, o).band();
         s.show(&items, &ids, (m, top), 1.0).unwrap();
     }
 
@@ -1053,6 +1115,11 @@ mod tests {
         let tops = ["floating", "attached", "islands"].map(|shape| screen(&format!(r#"{{"Taskbar":"top","Shape":"{shape}","Desktops":"numbers"}}"#)));
         let marks_top = ["line", "dot", "highlight"].map(|mark| screen(&format!(r#"{{"Taskbar":"top","RunningMark":"{mark}"}}"#)));
         shot::sheet(&[sizes, marks, tops, marks_top].concat(), 3, "54-dok-rozmiary-i-znaki");
+        let corners = ["left", "right", "none"].map(|c| dock(&format!(r#""TopCorners":"{c}""#)));
+        let trays = ["floating", "attached", "islands"].map(|s| dock(&format!(r#""TopCorners":"none","TrayInDock":true,"Shape":"{s}""#)));
+        let upright = [("left", "start"), ("right", "end"), ("left", "middle")].map(|(s, a)| dock(&format!(r#""TopCorners":"left","TrayInDock":true,"DockSide":"{s}","DockAlign":"{a}","Shape":"islands""#)));
+        let places = [("start", 0, 100), ("end", 12, 60), ("middle", 24, 0)].map(|(a, gap, back)| dock(&format!(r#""DockAlign":"{a}","IconSpacing":{gap},"BarOpacity":{back},"DockSize":"large""#)));
+        shot::sheet(&[corners, trays, upright, places].concat(), 3, "57-dok-rogi-zasobnik-polozenie-i-tlo");
         crate::APP.set(None);
     }
 
@@ -1143,10 +1210,46 @@ mod tests {
         }
         let form = |json: &str, kind| Form::new(kind, &options(json));
         assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true}"#, Kind::Dock).reserve(), None, "chowany dok nie zabiera miejsca");
-        assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true}"#, Kind::Left).reserve(), Some(56.0), "a górne paski dalej tak");
+        assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true,"HideTop":false}"#, Kind::Left).reserve(), Some(56.0), "a górne paski dalej tak");
+        let hidden = form(r#"{"Taskbar":"dock"}"#, Kind::Left);
+        assert_eq!((hidden.reserve(), hidden.band()), (None, Some(56.0)), "chowana góra oddaje miejsce oknom, ale boczny dok staje pod nią");
         let bare = r#""ShowChat":false,"Desktops":"none","ShowTray":false,"ShowStatus":false"#;
         assert_eq!(form(&format!(r#"{{"Taskbar":"dock",{bare}}}"#), Kind::Right).reserve(), None, "puste górne rogi");
-        assert_eq!(form(&format!(r#"{{"Taskbar":"top",{bare}}}"#), Kind::Left).reserve(), Some(56.0), "na górze są jeszcze aplikacje");
+        assert_eq!(form(&format!(r#"{{"Taskbar":"top","HideTop":false,{bare}}}"#), Kind::Left).reserve(), Some(56.0), "na górze są jeszcze aplikacje");
+    }
+
+    /// Każde położenie, odstęp i zasobnik w doku: wszystko mieści się na ekranie, pola się nie nakładają, a bez rogów górny pas jest wolny.
+    #[test]
+    fn dok_bez_gornych_rogow() {
+        let _one = unsafe { crate::tests::test_desktop() };
+        const M: RECT = RECT { left: 0, top: 0, right: 1600, bottom: 900 };
+        for side in ["bottom", "left", "right"] {
+            for align in ["start", "middle", "end"] {
+                for shape in ["floating", "attached", "islands"] {
+                    for (corners, top) in [("none", 0), ("left", 56)] {
+                        let name = format!("{side} {align} {shape} {corners}");
+                        let o = options(&format!(r#"{{"Taskbar":"dock","DockSide":"{side}","DockAlign":"{align}","Shape":"{shape}","TopCorners":"{corners}","TrayInDock":true,"IconSpacing":10}}"#));
+                        let all = strips(&o, M);
+                        assert_eq!(all[0].form.band(), (top > 0).then_some(56.0), "{name}");
+                        assert_eq!((all[0].area, all[1].area == RECT::default()), (RECT::default(), top == 0), "{name}");
+                        let (f, a) = (all[2].form, all[2].area);
+                        let (from, to, low, high) = if f.vertical() { (a.top, a.bottom, top.max(8), M.bottom - 8) } else { (a.left, a.right, 8, M.right - 8) };
+                        assert!(from >= low && to <= high, "{name}: {a:?}");
+                        match align {
+                            "start" => assert_eq!(from, low, "{name}"),
+                            "end" => assert_eq!(to, high, "{name}"),
+                            _ => assert!((from + to - if f.vertical() { top + M.bottom } else { M.right }).abs() <= 1, "{name}: {a:?}"),
+                        }
+                        let items = sample(Kind::Dock, &o);
+                        assert_eq!(items.len(), 11, "5 programów, 3 ikony zasobnika i 3 wskaźniki");
+                        let cells: Vec<Rect> = items.iter().map(|i| all[2].mouse.hits.rect(i.0).unwrap()).collect();
+                        let gap = |k: usize| if f.vertical() { cells[k + 1].top - cells[k].bottom } else { cells[k + 1].left - cells[k].right };
+                        assert!((0..10).all(|k| gap(k) >= -0.01) && gap(0) >= 9.9 && gap(6).abs() < 0.01, "{name}");
+                        all.iter().for_each(|s| _ = unsafe { DestroyWindow(s.hwnd) });
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1168,6 +1271,36 @@ mod tests {
         let long = RECT { left: 100, top: 940, right: 900, bottom: 1000 };
         assert_eq!(dock(r#"{"DockAutoHide":true}"#, long), (Side::Bottom, 10.0, 90.0));
         assert_eq!(dock(r#"{"DockSide":"left","DockAutoHide":true}"#, RECT::default()), (Side::Left, 25.0, 75.0), "przed pierwszym pokazaniem");
+        let hidden = |side: &str, align: &str| dock(&format!(r#"{{"DockSide":"{side}","DockAlign":"{align}","DockAutoHide":true}}"#), RECT::default());
+        assert_eq!((hidden("bottom", "start"), hidden("left", "end")), ((Side::Bottom, 0.0, 75.0), (Side::Left, 25.0, 100.0)), "z rogu, w którym stoi");
+        assert_eq!(hidden("right", "start"), (Side::Right, 10.0, 75.0), "górny róg otwiera prawy panel");
+    }
+
+    /// Zapowiedź góry, która przyszła w trakcie gry, nie zostawia po niej rogów na wierzchu; prawy panel staje pod rogami także wtedy, gdy są schowane.
+    #[test]
+    fn rogi_po_grze_wracaja_schowane() {
+        let _one = unsafe { crate::tests::test_desktop() };
+        let (hwnd, _) = crate::tests::test_island();
+        motion::test::CLOCK.set(Some((motion::Level::Off, None)));
+        let o = options(r#"{"Taskbar":"dock"}"#);
+        let strip = Strip::new(Form::new(Kind::Left, &o), window()).unwrap();
+        let h = strip.hwnd;
+        let watcher = Watcher::new(h);
+        let status = watcher.read();
+        BAR.set(Some(Bar { opt: o, island: hwnd, strips: vec![strip], apps: Apps::default(), watcher, status, msg_shell: 0, hidden: false }));
+        let visible = || unsafe { IsWindowVisible(h) }.as_bool();
+        assert_eq!(top_inset(), 56.0);
+        show_top(true);
+        assert!(visible(), "wysunięte");
+        set_hidden(true);
+        show_top(true);
+        assert!(!visible(), "gra ma pierwszeństwo");
+        show_top(false); // tę kolejność ma `update_visibility`
+        set_hidden(false);
+        assert!(!visible(), "po grze dalej schowane");
+        show_top(true);
+        assert!(visible(), "i dają się wysunąć");
+        BAR.set(None);
     }
 
     /// Prawdziwe okna na niewidocznym pulpicie: krawędź wysuwa dok, odjechanie go chowa, a klik trafia także w trakcie ruchu.

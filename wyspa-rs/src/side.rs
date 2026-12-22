@@ -222,7 +222,8 @@ fn paint(s: &mut Sheet) -> Result<()> {
 fn span(mi: &MONITORINFO, scale: f32) -> (i32, i32) {
     let gap = (GAP * scale).round() as i32;
     let (m, w) = (mi.rcMonitor, mi.rcWork);
-    (w.top + if w.top == m.top { gap } else { 0 }, w.bottom - if w.bottom == m.bottom { gap } else { 0 })
+    let top = w.top + if w.top == m.top { gap } else { 0 };
+    (top.max(m.top + (bar::top_inset() * scale).round() as i32), w.bottom - if w.bottom == m.bottom { gap } else { 0 })
 }
 
 /// Wysuwanie okna zza krawędzi ekranu, wspólne z dokiem: `hidden` dąży do 0 (pokazane) albo do `travel`; w stylu z odbiciem

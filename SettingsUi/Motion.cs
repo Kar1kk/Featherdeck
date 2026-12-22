@@ -102,8 +102,84 @@ internal sealed class SpringEase : EasingFunctionBase
     protected override Freezable CreateInstanceCore() => new SpringEase(_z, _w * _w, _size);
 }
 
+/// <summary>Podgląd na kaflu wyboru, który rusza się raz po `Play`.</summary>
+internal interface IPreview { void Play(); }
+
+/// <summary>Pasek utworu na kaflu, tym samym wzorem co `Canvas::progress` w wyspa-rs/src/ui.rs.</summary>
+internal sealed class ProgressPreview : FrameworkElement, IPreview
+{
+    static readonly DependencyProperty TimeProperty = DependencyProperty.Register("Time", typeof(double), typeof(ProgressPreview),
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    readonly string _style;
+
+    public ProgressPreview(string style)
+    {
+        _style = style;
+        Height = 56;
+        Margin = new Thickness(0, 0, 0, 12);
+    }
+
+    public void Play()
+    {
+        if (Motion.Full && _style != "line") BeginAnimation(TimeProperty, new DoubleAnimation(0, 4, TimeSpan.FromSeconds(4)));
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        Brush Ink(string key) => (Brush)FindResource("M3." + key);
+        double t = (double)GetValue(TimeProperty), x = 12, y = ActualHeight / 2, right = ActualWidth - 12, w = Math.Max(0, (right - x) * 0.68);
+        dc.DrawRoundedRectangle(Ink("card"), null, new Rect(RenderSize), 12, 12);
+        var c = Ink("brightCard");
+        void Pill(double left, double end, double h, double a, Brush? b = null)
+        {
+            if (end <= left) return;
+            dc.PushOpacity(a);
+            dc.DrawRoundedRectangle(b ?? c, null, new Rect(left, y - h / 2, end - left, h), h / 2, h / 2);
+            dc.Pop();
+        }
+        Pill(x + w + 6, right, 4, 0.24, Ink("onCard"));
+        switch (_style)
+        {
+            case "bars":
+                for (int i = 0; i < (int)(w / 6); i++)
+                {
+                    double h = 4 + 10 * Math.Abs(Math.Sin(i * 0.9 + t * 5) * Math.Cos(i * 0.37 - t * 3.1)), at = x + (i + 0.5) * 6;
+                    dc.DrawRoundedRectangle(c, null, new Rect(at - 1.5, y - h / 2, 3, h), 1.5, 1.5);
+                }
+                break;
+            case "dots":
+                for (int i = 0; i < (int)(w / 9); i++)
+                {
+                    double r = 2.4 + 1.4 * Math.Sin(i * 0.8 - t * 4);
+                    dc.DrawEllipse(c, null, new Point(x + (i + 0.5) * 9, y), r, r);
+                }
+                break;
+            case "glow":
+                Pill(x, x + w, 4, 0.45);
+                // W spoczynku światło stoi w środku, żeby kafel różnił się od zwykłej linii.
+                double spot = t is 0 or 4 ? x + w / 2 : x - 36 + t / 4 % 1 * (w + 72);
+                for (int i = 1; i <= 6; i++) Pill(Math.Max(x, spot - 6 * i), Math.Min(x + w, spot + 6 * i), 4, 0.25);
+                break;
+            case "line":
+                Pill(x, x + w, 4, 1);
+                break;
+            default:
+                var wave = new StreamGeometry();
+                using (var g = wave.Open())
+                {
+                    g.BeginFigure(new Point(x, y), false, false);
+                    for (double d = 2; d <= w; d += 2)
+                        g.LineTo(new Point(x + d, y + 3 * Math.Clamp(Math.Min(d, w - d) / 8, 0, 1) * Math.Sin(d / 36 * Math.Tau - t * 4)), true, true);
+                }
+                dc.DrawGeometry(null, new Pen(c, 4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, wave);
+                break;
+        }
+    }
+}
+
 /// <summary>Mała wyspa (i prawy panel) na kaflu: po `Play` raz się otwiera i zamyka, dokładnie sprężynami z wyspy.</summary>
-internal sealed class MotionPreview : Border
+internal sealed class MotionPreview : Border, IPreview
 {
     const double PillW = 56, PillH = 12, CardW = 118, CardH = 48, PanelW = 34;
     const double Gap = 8;

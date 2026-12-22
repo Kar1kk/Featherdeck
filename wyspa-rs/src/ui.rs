@@ -1,7 +1,7 @@
 //! Wspólna warstwa rysowania wszystkich okien Featherdecka: Direct2D w trybie programowym (bez sterownika GPU
 //! w procesie) do bitmapy okna warstwowego, fonty, kształty Material 3. Wymiary w DIP.
 
-use crate::{motion::{self, FX_SLOW, Motion, Value}, palette::{Color, Palette}};
+use crate::{motion::{self, FX_SLOW, Motion, Progress, Value}, palette::{Color, Palette}};
 use std::{cell::{Cell, RefCell}, collections::HashMap, mem::ManuallyDrop, rc::Rc};
 pub use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 use windows::{
@@ -405,15 +405,18 @@ impl Canvas {
 
     /// Powierzchnia okna: miękki cień, tło i obwódka o grubości piksela, żeby okno nie ginęło na ciemnej tapecie.
     pub fn sheet(&self, r: Rect, rad: f32, c: Color) -> Result<()> {
-        self.sheets(&[r], rad, c)
+        self.sheets(&[r], rad, c, 1.0)
     }
 
-    /// Kilka powierzchni obok siebie: cień jednej nie pada na sąsiednią.
-    pub fn sheets(&self, all: &[Rect], rad: f32, c: Color) -> Result<()> {
-        all.iter().try_for_each(|&r| self.shadow(r, rad))?;
+    /// Kilka powierzchni obok siebie: cień jednej nie pada na sąsiednią. Przejrzyste (`a` < 1) nie mają cienia, bo byłoby go widać przez tło.
+    pub fn sheets(&self, all: &[Rect], rad: f32, c: Color, a: f32) -> Result<()> {
+        if a >= 1.0 {
+            all.iter().try_for_each(|&r| self.shadow(r, rad))?;
+        }
         all.iter().try_for_each(|&r| {
-            self.fill(r, rad, c, 1.0)?;
-            self.stroke(r, rad, self.pal.outline_variant, 0.5, 1.0 / self.scale)
+            // Zupełnie przezroczyste piksele przepuszczałyby kliknięcia do okna pod spodem.
+            self.fill(r, rad, c, a.max(0.01))?;
+            self.stroke(r, rad, self.pal.outline_variant, 0.5 * a, 1.0 / self.scale)
         })
     }
 
@@ -500,6 +503,35 @@ impl Canvas {
         let path = self.path((0..=n).map(pt), false)?;
         unsafe { self.g.rt.DrawGeometry(&path, &self.brush(c, a)?, thick, &self.g.round) };
         Ok(())
+    }
+
+    /// Odtworzona część paska utworu od `x` o długości `w`. `k`: 1 gra, 0 pauza, w której każdy styl się uspokaja; `t` to czas w sekundach.
+    /// Ten sam wzór rysuje podgląd w SettingsUi/Motion.cs.
+    pub fn progress(&self, style: Progress, x: f32, y: f32, w: f32, k: f32, t: f32, c: Color, a: f32) -> Result<()> {
+        // Elementy co `step`; ostatni pojawia się stopniowo, w miarę jak robi się na niego miejsce.
+        let each = |step: f32, draw: &dyn Fn(f32, f32, f32) -> Result<()>| {
+            (0..(w / step).ceil().max(0.0) as u32).try_for_each(|i| draw(i as f32, x + (i as f32 + 0.5) * step, a * (w / step - i as f32).min(1.0)))
+        };
+        match style {
+            Progress::Wave => self.wave(x, y, w, 3.0 * k, -t * 4.0, 4.0, c, a),
+            Progress::Line => self.wave(x, y, w, 0.0, 0.0, 4.0, c, a),
+            Progress::Bars => each(6.0, &|i, cx, a| {
+                let h = 4.0 + 10.0 * k * ((i * 0.9 + t * 5.0).sin() * (i * 0.37 - t * 3.1).cos()).abs();
+                self.fill(rect(cx - 1.5, y - h / 2.0, 3.0, h), 1.5, c, a)
+            }),
+            Progress::Dots => each(9.0, &|i, cx, a| self.circle(cx, y, 2.4 + 1.4 * k * (i * 0.8 - t * 4.0).sin(), c, a)),
+            Progress::Glow => {
+                const REACH: f32 = 36.0;
+                let k = if t == 0.0 { 0.0 } else { k }; // bez ruchu zwykła linia
+                self.wave(x, y, w, 0.0, 0.0, 4.0, c, a * (1.0 - 0.55 * k))?;
+                // Stały czas przebiegu: przy stałej prędkości rosnące `w` cofałoby światło.
+                let at = x - REACH + (t / 4.0).fract() * (w.max(0.0) + 2.0 * REACH);
+                (1..=6).try_for_each(|i| {
+                    let half = REACH / 6.0 * i as f32;
+                    self.fill(Rect { left: (at - half).max(x), top: y - 2.0, right: (at + half).min(x + w), bottom: y + 2.0 }, 2.0, c, 0.25 * k * a)
+                })
+            }
+        }
     }
 
     /// Łuk wskaźnika kołowego od godziny dwunastej; `v` w zakresie 0–1.

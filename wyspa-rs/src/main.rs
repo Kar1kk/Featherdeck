@@ -42,7 +42,7 @@ mod widgets;
 
 use island::{Button, Panel};
 use motion::Level;
-use std::{cell::RefCell, sync::mpsc::Sender, time::Instant};
+use std::{cell::RefCell, sync::mpsc::Sender, time::{Duration, Instant}};
 use windows::{
     Win32::Foundation::*, Win32::Graphics::Gdi::*, Win32::System::Diagnostics::ToolHelp::*,
     Win32::System::LibraryLoader::GetModuleHandleW, Win32::System::SystemInformation::*,
@@ -76,6 +76,9 @@ const MENU_SETTINGS: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_WIDGETS: usize = 3;
 const TOP_GAP: f32 = 8.0; // odstęp pigułki od górnej krawędzi ekranu (DIP)
+const TOP_TRAVEL: f32 = TOP_GAP + island::PILL_H + ui::SHADOW; // tyle wyspa zjeżdża za górną krawędź
+const TOP_AWAY: Duration = Duration::from_millis(400); // po odjechaniu kursora
+const TOP_PREVIEW: Duration = Duration::from_millis(3000); // po starcie i zmianie ustawień, żeby było wiadomo, gdzie jest
 const HOVER_DELAY: u32 = 120; // przelot myszy przez górę ekranu nie rozwija wyspy
 const LEAVE_DELAY: u32 = 250;
 const CALL_DELAY: u32 = 3000; // wyspa otwarta spoza niej, bez klawiatury: tyle czeka na kursor
@@ -114,6 +117,11 @@ struct App {
     /// Okno, któremu czat odda klawiaturę.
     back: HWND,
     chat_h: f32,
+    /// Góra ekranu (wyspa i górne paski) chowa się za krawędź; `shown` mówi, czy jest teraz wysunięta.
+    tuck: bool,
+    shown: bool,
+    slide: motion::Value,
+    away: Option<Instant>,
 }
 
 impl App {
@@ -147,7 +155,16 @@ impl App {
             typing: false,
             back: HWND::default(),
             chat_h: 0.0,
+            tuck: false,
+            shown: false,
+            slide: motion::Value::at(0.0),
+            away: None,
         })
+    }
+
+    /// Schowana i nieruchoma: nic nie rysuje ani nie budzi procesu.
+    fn tucked(&self) -> bool {
+        self.tuck && !self.shown && self.slide.x >= TOP_TRAVEL
     }
 
     fn rows(&self, p: Panel) -> usize {
@@ -277,6 +294,7 @@ fn run() -> Result<()> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         update_visibility();
+        preview_top();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
@@ -550,6 +568,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     borders::refresh();
                     update_visibility();
                     with_app(|a| a.tools.timer.reload());
+                    preview_top();
                     access::reload(hwnd);
                     redraw();
                 } else if msg == command && msg != 0 {
@@ -592,7 +611,9 @@ fn update_visibility() {
         (a.open, a.hover, a.pressed) = (false, None, None);
         a.island.canvas.motion.reset();
         (a.panel, a.typing) = (None, false);
+        (a.shown, a.slide) = (false, motion::Value::at(if a.tuck { TOP_TRAVEL } else { 0.0 }));
     });
+    bar::show_top(false); // zapowiedź mogła przyjść w trakcie gry; po niej góra wraca schowana, tak jak wyspa
     bar::set_hidden(hide);
     widgets::pause(hide);
     access::watch(hwnd);
@@ -605,8 +626,77 @@ fn update_visibility() {
             let _ = ShowWindow(hwnd, SW_HIDE);
         } else {
             redraw();
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
+    }
+}
+
+// ------------------------------------------------------------------ chowana góra ekranu
+
+/// Czy krawędzi ma pilnować zegar w `access`.
+fn top_hides() -> bool {
+    with_app(|a| a.tuck) == Some(true)
+}
+
+fn top_tucked() -> bool {
+    with_app(|a| a.tuck && !a.shown && !a.hidden) == Some(true)
+}
+
+fn show_top(shown: bool) {
+    let changed = with_app(|a| {
+        if shown && a.tucked() {
+            a.island.canvas.motion.reset(); // od ostatniego razu zmienił się utwór i godzina
+            a.claude = claude::sessions();
+        }
+        a.away = None;
+        std::mem::replace(&mut a.shown, shown) != shown
+    });
+    if changed == Some(true) {
+        bar::show_top(shown);
+        redraw();
+    }
+}
+
+/// Ustawienie od nowa; chowana góra pokazuje się przy tym na chwilę.
+fn preview_top() {
+    let tuck = taskbar::Options::read().hide_top;
+    preview(tuck);
+}
+
+fn preview(tuck: bool) {
+    let hwnd = with_app(|a| {
+        (a.tuck, a.shown) = (tuck, false);
+        a.hwnd
+    });
+    show_top(true);
+    with_app(|a| a.away = Some(Instant::now() + TOP_PREVIEW));
+    if let Some(h) = hwnd {
+        access::watch(h);
+    }
+}
+
+/// Wysunięta góra chowa się chwilę po odjechaniu kursora, ale nie wtedy, gdy karta jest rozwinięta albo ktoś pisze w czacie.
+fn check_top(p: POINT) {
+    let Some(Some((hwnd, shape))) = with_app(|a| (a.tuck && a.shown && !a.hidden).then_some((a.hwnd, a.island.shape))) else { return };
+    let (m, scale) = (side::monitor(hwnd).rcMonitor, unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0);
+    let near = (24.0 * scale) as i32;
+    let half = ((shape.right - shape.left) / 2.0 * scale) as i32 + near;
+    // Z rogami cały górny pas, żeby dało się do nich dojechać.
+    let across = if bar::has_top() { m.left..m.right } else { (m.left + m.right) / 2 - half..(m.left + m.right) / 2 + half };
+    let band = m.top..m.top + ((TOP_GAP + island::PILL_H) * scale) as i32 + near;
+    // Otwarte menu wyspy znikłoby razem z jej oknem.
+    let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let menu = unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, None), &mut gui) }.is_ok() && gui.flags.contains(GUI_INMENUMODE);
+    let over = menu || across.contains(&p.x) && band.contains(&p.y) || access::at_top(p, m, near);
+    let gone = with_app(|a| {
+        if over || a.open || a.typing {
+            // Zapowiedź po starcie trwa dalej, dopóki kursor tu nie zajrzy.
+            a.away = None;
+            return false;
+        }
+        a.away.get_or_insert_with(Instant::now).elapsed() >= TOP_AWAY
+    });
+    if gone == Some(true) {
+        show_top(false);
     }
 }
 
@@ -786,6 +876,9 @@ fn cursor_over_shape(hwnd: HWND) -> bool {
 
 /// Rozwija albo zwija wyspę. Stan i pola klikalne zmieniają się od razu, ruch jest tylko w rysowaniu.
 fn set_open(open: bool) {
+    if open {
+        show_top(true); // także skrótem, gdy wyspa jest schowana
+    }
     let Some(hwnd) = with_app(|a| {
         if open && !a.open {
             a.stats.reset();
@@ -813,7 +906,7 @@ fn set_open(open: bool) {
 
 fn redraw() {
     with_app(|a| {
-        if a.hidden {
+        if a.hidden || a.tucked() {
             return;
         }
         if let Err(e) = unsafe { paint(a) } {
@@ -824,6 +917,17 @@ fn redraw() {
 
 unsafe fn paint(a: &mut App) -> Result<()> {
     unsafe {
+        let (gone, alpha) = side::slide(&mut a.slide, !a.tuck || a.shown, TOP_TRAVEL, TOP_GAP);
+        if a.tucked() {
+            for t in [TIMER_CLOCK, TIMER_TICK, TIMER_LYRIC, TIMER_WAVE] {
+                let _ = KillTimer(Some(a.hwnd), t);
+            }
+            let _ = ShowWindow(a.hwnd, SW_HIDE);
+            return Ok(());
+        }
+        if a.slide.moving() {
+            motion::request(a.hwnd);
+        }
         let t = GetLocalTime();
         let clock = format!("{}:{:02}", t.wHour, t.wMinute);
         let (date, date_long) = dates(&t);
@@ -893,9 +997,17 @@ unsafe fn paint(a: &mut App) -> Result<()> {
 
         let pos = POINT {
             x: (s.left + s.right - a.island.canvas.size().cx) / 2,
-            y: s.top + ((TOP_GAP - ui::SHADOW) * scale).round() as i32,
+            y: s.top + ((TOP_GAP - ui::SHADOW) * scale).round() as i32 - (gone * scale).round() as i32,
         };
-        a.island.canvas.present(a.hwnd, pos, None, 1.0)
+        // Zjeżdżająca wyspa nie może wyjść na monitor powyżej.
+        let size = a.island.canvas.size();
+        let cut = if gone > 0.0 { (s.top - pos.y).clamp(0, size.cy - 1) } else { 0 };
+        a.island.canvas.present_part(a.hwnd, POINT { y: pos.y + cut, ..pos }, RECT { left: 0, top: cut, right: size.cx, bottom: size.cy }, alpha)?;
+        if !IsWindowVisible(a.hwnd).as_bool() {
+            let _ = ShowWindow(a.hwnd, SW_SHOWNOACTIVATE);
+            dim::raise(); // wysunięta wyspa wchodzi nad przyciemnienie
+        }
+        Ok(())
     }
 }
 
@@ -1403,6 +1515,70 @@ pub mod tests {
         focus(other);
         assert_eq!(shown(&format!(r#"{{"Apps": ["{exe}"], "Keep": ["{exe}"]}}"#)), [true; 2]);
         widgets::stop();
+        APP.set(None);
+    }
+
+    /// Schowana góra: dotknięcie środka górnej krawędzi ją wysuwa, rogi i przelot nie, a odjechanie chowa. Skrót czatu działa bez myszy.
+    #[test]
+    fn gora_wysuwa_sie_od_krawedzi() {
+        let _one = unsafe { test_desktop() };
+        let (hwnd, _) = test_island();
+        motion::test::CLOCK.set(Some((Level::Off, None)));
+        access::set_delay(Duration::from_millis(100));
+        let m = side::monitor(hwnd).rcMonitor;
+        let (w, mid) = (m.right - m.left, (m.left + m.right) / 2);
+        let cursor = |x: i32, y: i32| CURSOR.set(Some(POINT { x, y }));
+        let wait = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                access::poll(hwnd);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let visible = || unsafe { IsWindowVisible(hwnd) }.as_bool();
+        cursor(mid, m.top + 500);
+        preview(true);
+        wait(700);
+        assert!(visible(), "zapowiedź po starcie trwa dłużej niż zwykłe chowanie");
+        with_app(|a| a.away = Some(Instant::now()));
+        wait(600);
+        assert!(!visible(), "schowana");
+        for x in [m.left + w / 5, m.right - 1] {
+            cursor(x, m.top);
+            wait(300);
+            assert!(!visible(), "karty przeglądarki i przycisk zamykania zostają wolne");
+        }
+        cursor(mid, m.top + 5);
+        wait(300);
+        assert!(!visible(), "blisko to za mało, trzeba dotknąć krawędzi");
+        cursor(mid, m.top);
+        wait(50);
+        assert!(!visible(), "przelot");
+        wait(200);
+        assert!(visible(), "wysunięta");
+        wait(600);
+        assert!(visible(), "kursor dalej przy krawędzi");
+        cursor(mid, m.top + 30);
+        wait(600);
+        assert!(visible(), "kursor na wyspie");
+        set_open(true);
+        cursor(mid, m.top + 500);
+        wait(600);
+        assert!(visible(), "rozwinięta zwija się swoją drogą");
+        set_open(false);
+        wait(600);
+        assert!(!visible(), "schowana po odjechaniu");
+        toggle_chat(false);
+        assert!(visible() && with_app(|a| a.chat_open()) == Some(true), "czat skrótem");
+        set_open(false);
+        wait(600);
+        assert!(!visible());
+        update_visibility();
+        redraw();
+        assert!(!visible(), "zmiana okna ani nowa minuta jej nie wyciąga");
+        preview(false);
+        wait(600);
+        assert!(visible() && !top_tucked(), "wyłączone: zawsze widoczna");
         APP.set(None);
     }
 

@@ -142,7 +142,7 @@ fn config() -> Config {
     let p = crate::settings().and_then(|o| o.GetNamedObject(h!("Palette")).ok());
     let text = |k: &HSTRING| p.as_ref().and_then(|p| p.GetNamedString(k).ok()).map(|s| s.to_string().to_lowercase()).unwrap_or_default();
     let custom = (text(h!("Source")) == "custom").then(|| parse_hex(&text(h!("Color")))).flatten();
-    let accent = p.as_ref().and_then(|p| p.GetNamedBoolean(h!("WindowsAccent")).ok()).unwrap_or(true);
+    let accent = p.as_ref().and_then(|p| p.GetNamedBoolean(h!("WindowsAccent")).ok()).unwrap_or(false);
     let part = |k: &HSTRING| parse_hex(&text(k));
     let level = |k: &HSTRING| p.as_ref().and_then(|p| p.GetNamedNumber(k).ok()).map_or(0.0, |v| (v / 100.0).clamp(-1.0, 1.0));
     let parts = Parts {

@@ -14,12 +14,12 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `Palette.WindowBorders` z ustawień (domyślnie włączone).
+/// `Palette.WindowBorders` z ustawień (domyślnie wyłączone).
 fn enabled() -> bool {
     crate::settings()
         .and_then(|o| o.GetNamedObject(h!("Palette")).ok())
         .and_then(|p| p.GetNamedBoolean(h!("WindowBorders")).ok())
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 fn colorref(c: crate::palette::Color) -> u32 {

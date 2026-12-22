@@ -48,6 +48,14 @@ pub enum Desktops {
     None,
 }
 
+/// Miejsce doku na jego krawędzi: od lewej albo od góry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Align {
+    Start,
+    Middle,
+    End,
+}
+
 /// Znak uruchomionej aplikacji.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mark {
@@ -56,7 +64,7 @@ pub enum Mark {
     Highlight,
 }
 
-/// Sekcja `Layout` z ustawień.
+/// Sekcja `Layout` z ustawień. Pola wyłączone razem z całym górnym rogiem (`TopCorners`) są tu po prostu wyłączone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Options {
     pub mode: Mode,
@@ -70,6 +78,15 @@ pub struct Options {
     pub status: bool,
     pub only_running: bool,
     pub mark: Mark,
+    /// Zasobnik i wskaźniki na końcu doku, a nie w prawym górnym rogu.
+    pub in_dock: bool,
+    pub align: Align,
+    /// Dodatkowy odstęp między programami (DIP).
+    pub spacing: u8,
+    /// Krycie tła pasków i doku w %.
+    pub back: u8,
+    /// Wyspa i górne paski chowają się za krawędź; działa w każdym trybie.
+    pub hide_top: bool,
 }
 
 impl Options {
@@ -81,18 +98,29 @@ impl Options {
     pub fn parse(o: Option<&JsonObject>) -> Self {
         let text = |k: &HSTRING| o.and_then(|o| o.GetNamedString(k).ok()).unwrap_or_default().to_string();
         let flag = |k: &HSTRING, or: bool| o.and_then(|o| o.GetNamedBoolean(k).ok()).unwrap_or(or);
+        let number = |k: &HSTRING, or: f64, max: f64| o.and_then(|o| o.GetNamedNumber(k).ok()).unwrap_or(or).clamp(0.0, max) as u8;
+        let mode = match text(h!("Taskbar")).as_str() { "dock" => Mode::Dock, "top" => Mode::Top, _ => Mode::Windows };
+        // Na górnym pasku rogi są zawsze, bo w lewym stoją programy.
+        let corners = if mode == Mode::Dock { text(h!("TopCorners")) } else { String::new() };
+        let (left, right) = (!matches!(corners.as_str(), "right" | "none"), !matches!(corners.as_str(), "left" | "none"));
+        let in_dock = mode == Mode::Dock && flag(h!("TrayInDock"), false);
         Self {
-            mode: match text(h!("Taskbar")).as_str() { "dock" => Mode::Dock, "top" => Mode::Top, _ => Mode::Windows },
+            mode,
             side: match text(h!("DockSide")).as_str() { "left" => Side::Left, "right" => Side::Right, _ => Side::Bottom },
             shape: match text(h!("Shape")).as_str() { "attached" => Shape::Attached, "islands" => Shape::Islands, _ => Shape::Floating },
             size: match text(h!("DockSize")).as_str() { "small" => Size::Small, "large" => Size::Large, _ => Size::Medium },
             auto_hide: flag(h!("DockAutoHide"), false),
-            chat: flag(h!("ShowChat"), true),
-            desktops: match text(h!("Desktops")).as_str() { "numbers" => Desktops::Numbers, "none" => Desktops::None, _ => Desktops::Dots },
-            tray: flag(h!("ShowTray"), true),
-            status: flag(h!("ShowStatus"), true),
+            chat: left && flag(h!("ShowChat"), true),
+            desktops: match text(h!("Desktops")).as_str() { _ if !left => Desktops::None, "numbers" => Desktops::Numbers, "none" => Desktops::None, _ => Desktops::Dots },
+            tray: (right || in_dock) && flag(h!("ShowTray"), true),
+            status: (right || in_dock) && flag(h!("ShowStatus"), true),
             only_running: flag(h!("OnlyRunning"), false),
             mark: match text(h!("RunningMark")).as_str() { "dot" => Mark::Dot, "highlight" => Mark::Highlight, _ => Mark::Line },
+            in_dock,
+            align: match text(h!("DockAlign")).as_str() { "start" => Align::Start, "end" => Align::End, _ => Align::Middle },
+            spacing: number(h!("IconSpacing"), 0.0, 24.0),
+            back: number(h!("BarOpacity"), 100.0, 100.0),
+            hide_top: flag(h!("HideTop"), true),
         }
     }
 }
@@ -453,16 +481,36 @@ mod tests {
         let usual = Options {
             mode: Mode::Windows, side: Side::Bottom, shape: Shape::Floating, size: Size::Medium, auto_hide: false,
             chat: true, desktops: Desktops::Dots, tray: true, status: true, only_running: false, mark: Mark::Line,
+            in_dock: false, align: Align::Middle, spacing: 0, back: 100, hide_top: true,
         };
         assert_eq!((Options::parse(None), parse("{}")), (usual, usual));
         assert_eq!(parse(r#"{"Taskbar":"dock"}"#), Options { mode: Mode::Dock, ..usual }, "plik sprzed tych ustawień");
-        assert_eq!(parse(r#"{"Taskbar":"boczny","DockSide":"top","Shape":"","DockSize":"XL","Desktops":"Dots","RunningMark":"ą"}"#), usual, "złe wartości");
-        assert_eq!(parse(r#"{"Taskbar":1,"DockSide":true,"Shape":null,"DockSize":[],"DockAutoHide":"true","ShowChat":0,"Desktops":{},"ShowTray":"nie","ShowStatus":null,"OnlyRunning":1,"RunningMark":2}"#), usual, "złe typy");
-        let all = r#"{"Taskbar":"top","DockSide":"right","Shape":"islands","DockSize":"large","DockAutoHide":true,"ShowChat":false,"Desktops":"numbers","ShowTray":false,"ShowStatus":false,"OnlyRunning":true,"RunningMark":"highlight"}"#;
+        assert_eq!(parse(r#"{"Taskbar":"boczny","DockSide":"top","Shape":"","DockSize":"XL","Desktops":"Dots","RunningMark":"ą","TopCorners":"x","DockAlign":"left","IconSpacing":-5,"BarOpacity":900}"#), usual, "złe wartości");
+        assert_eq!(parse(r#"{"Taskbar":1,"DockSide":true,"Shape":null,"DockSize":[],"DockAutoHide":"true","ShowChat":0,"Desktops":{},"ShowTray":"nie","ShowStatus":null,"OnlyRunning":1,"RunningMark":2,"TopCorners":0,"TrayInDock":"tak","DockAlign":[],"IconSpacing":"4","BarOpacity":null,"HideTop":"nie"}"#), usual, "złe typy");
+        let all = r#"{"Taskbar":"top","DockSide":"right","Shape":"islands","DockSize":"large","DockAutoHide":true,"ShowChat":false,"Desktops":"numbers","ShowTray":false,"ShowStatus":false,"OnlyRunning":true,"RunningMark":"highlight","TopCorners":"none","TrayInDock":true,"DockAlign":"end","IconSpacing":8,"BarOpacity":40,"HideTop":false}"#;
         assert_eq!(parse(all), Options {
             mode: Mode::Top, side: Side::Right, shape: Shape::Islands, size: Size::Large, auto_hide: true,
             chat: false, desktops: Desktops::Numbers, tray: false, status: false, only_running: true, mark: Mark::Highlight,
+            in_dock: false, align: Align::End, spacing: 8, back: 40, hide_top: false,
         });
+    }
+
+    #[test]
+    fn gorne_rogi_mozna_wylaczyc() {
+        // (rogi, zasobnik w doku) -> czat, pulpity, zasobnik i wskaźniki
+        let seen = |json: &str| {
+            let o = parse(json);
+            assert_eq!(o.tray, o.status);
+            (o.chat, o.desktops != Desktops::None, o.tray)
+        };
+        let dock = |corners: &str, tray: bool| seen(&format!(r#"{{"Taskbar":"dock","TopCorners":"{corners}","TrayInDock":{tray}}}"#));
+        assert_eq!(dock("both", false), (true, true, true));
+        assert_eq!(dock("left", false), (true, true, false));
+        assert_eq!(dock("right", false), (false, false, true));
+        assert_eq!(dock("none", false), (false, false, false));
+        assert_eq!(dock("none", true), (false, false, true), "zasobnik przeniesiony do doku zostaje");
+        assert_eq!(seen(r#"{"Taskbar":"dock","TrayInDock":true,"ShowTray":false,"ShowStatus":false}"#), (true, true, false));
+        assert_eq!(seen(r#"{"Taskbar":"top","TopCorners":"none","TrayInDock":true}"#), (true, true, true), "górny pasek nie traci programów ani zasobnika");
     }
 
     /// Okno ustawień musi znać te same klucze.
@@ -471,7 +519,7 @@ mod tests {
         let (cs, rs) = (include_str!("../../Core/Settings.cs"), include_str!("taskbar.rs"));
         let layout = cs.split("class LayoutSettings").nth(1).unwrap().split("\n}").next().unwrap();
         let keys: Vec<&str> = layout.lines().filter_map(|l| l.split_once(" { get; set; }")?.0.rsplit(' ').next()).collect();
-        assert_eq!(keys.len(), 11, "{keys:?}");
+        assert_eq!(keys.len(), 17, "{keys:?}");
         for k in keys {
             assert!(rs.contains(&format!("h!(\"{k}\")")), "wyspa nie czyta {k}");
         }

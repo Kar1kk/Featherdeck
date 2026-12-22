@@ -334,7 +334,7 @@ impl Place {
         let (work, dpi) = (mi.rcWork, dpi as f32 / 96.0);
         let (gap, scale) = ((MARGIN * dpi) as i32, dpi * cfg.size);
         let mut parts = layout::layout(cfg, &data.parts(cfg), data.todo.len(), (work.bottom - work.top - 2 * gap) as f32 / scale);
-        let top = parts.iter().map(|p| p.1.top).fold(f32::MAX, f32::min);
+        let top = parts.iter().map(|p| p.1.top).reduce(f32::min).unwrap_or(0.0);
         let bottom = parts.iter().map(|p| p.1.bottom).fold(0.0, f32::max);
         for (_, r) in &mut parts {
             (r.top, r.bottom) = (r.top - top, r.bottom - top);

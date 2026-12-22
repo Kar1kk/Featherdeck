@@ -423,8 +423,9 @@ impl Scene<'_> {
             c.text(&left, SMALL, rect(edge - slot, y - 9.0, slot, 18.0), pal.on_card_variant, a, RIGHT)?;
             let (bl, br) = (x + slot + 4.0, edge - slot - 4.0);
             let at = bl + (br - bl) * pos as f32 / m.end as f32;
-            // Fala to część już odtworzona; w pauzie się prostuje. Reszta jest cienką linią z kropką na końcu.
-            c.wave(bl, y, at - bl, c.motion.to("fala", if m.playing { 3.0 } else { 0.0 }, DEFAULT), -f.wave * 4.0, 4.0, pal.bright_card, a)?;
+            // Część już odtworzona się rusza, a w pauzie uspokaja. Reszta jest cienką linią z kropką na końcu.
+            let playing = c.motion.to("fala", m.playing as u8 as f32, DEFAULT);
+            c.progress(motion::PROGRESS.get(), bl, y, at - bl, playing, f.wave, pal.bright_card, a)?;
             if br - at > 10.0 {
                 c.fill(Rect { left: at + 6.0, top: y - 2.0, right: br, bottom: y + 2.0 }, 2.0, pal.on_card, a * 0.24)?;
                 c.circle(br - 2.0, y, 2.0, pal.bright_card, a)?;
@@ -678,6 +679,28 @@ mod tests {
             panel: None, panel_h: 0.0, chat_h: 520.0, typing: false, scroll: 0, tools,
             volume: Some((0.62, false)), dragged: false, claude: &[], wave: 1.0,
         }
+    }
+
+    /// Style paska utworu: kolumny to kolejne chwile, a na końcu pauza; w wierszach krótki i długi utwór.
+    #[test]
+    #[ignore = "zrzuty do oceny"]
+    fn zrzuty_paska_utworu() {
+        crate::palette::for_tests();
+        let mut film = Vec::new();
+        for style in ["wave", "bars", "dots", "glow", "line"] {
+            for (t, k) in [(0.0, 1.0), (0.5, 1.0), (1.0, 1.0), (1.5, 1.0), (1.5, 0.0)] {
+                let mut c = Canvas::new().unwrap();
+                c.frame(180.0, 60.0, 1.0, |c| {
+                    c.fill(rect(0.0, 0.0, 180.0, 60.0), 12.0, c.pal.card, 1.0)?;
+                    for (y, w) in [(15.0, 2.0), (30.0, 40.0), (45.0, 160.0)] {
+                        c.progress(motion::Progress::parse(style), 10.0, y, w, k, t, c.pal.bright_card, 1.0)?;
+                    }
+                    Ok(())
+                }).unwrap();
+                film.push(shot::image(&c));
+            }
+        }
+        shot::sheet(&film, 5, "45-pasek-utworu");
     }
 
     #[test]

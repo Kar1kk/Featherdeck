@@ -52,8 +52,9 @@ struct Access {
     zone: Zone,
     delay: Duration,
     edge: Edge,
-    /// To samo dla schowanego doku.
+    /// To samo dla schowanego doku i schowanej góry ekranu.
     dock: Edge,
+    top: Edge,
     busy: isize, // bity w kolejności `keys`
     recording: bool,
     every: u32, // bieżący odstęp zegara; 0 = nie działa
@@ -61,7 +62,7 @@ struct Access {
 
 thread_local! {
     static STATE: RefCell<Access> = RefCell::new(Access {
-        keys: [None; 2], zone: zone(None), delay: Duration::ZERO, edge: Edge::Used, dock: Edge::Used, busy: 0, recording: false, every: 0,
+        keys: [None; 2], zone: zone(None), delay: Duration::ZERO, edge: Edge::Used, dock: Edge::Used, top: Edge::Used, busy: 0, recording: false, every: 0,
     });
 }
 
@@ -201,6 +202,15 @@ impl Edge {
     }
 }
 
+/// Środek górnej krawędzi, który wysuwa wyspę (w % szerokości). Dalej na boki są karty przeglądarki i przycisk zamykania okna.
+const TOP_ZONE: (f64, f64) = (40.0, 60.0);
+
+/// Czy kursor jest przy środku górnej krawędzi, nie dalej niż `depth` pikseli.
+pub fn at_top(p: POINT, m: RECT, depth: i32) -> bool {
+    let at = (p.x - m.left) as f64 * 100.0 / (m.right - m.left).max(1) as f64;
+    (0..depth).contains(&(p.y - m.top)) && (TOP_ZONE.0..=TOP_ZONE.1).contains(&at)
+}
+
 /// Czy punkt leży w pasie `depth` pikseli przy krawędzi monitora, w podanej części jej długości (od–do w %).
 pub fn in_zone(p: POINT, m: RECT, depth: i32, (side, from, to): (Side, f64, f64)) -> bool {
     let (away, at, len) = match side {
@@ -211,12 +221,13 @@ pub fn in_zone(p: POINT, m: RECT, depth: i32, (side, from, to): (Side, f64, f64)
     (0..depth).contains(&away) && (0..len).contains(&at) && (from..=to).contains(&(at as f64 * 100.0 / len as f64))
 }
 
-/// Czy tuż za krawędzią zaczyna się inny monitor.
-fn neighbour(m: RECT, side: Side) -> bool {
+/// Czy tuż za krawędzią (None = górną) zaczyna się inny monitor.
+fn neighbour(m: RECT, side: Option<Side>) -> bool {
     let strip = match side {
-        Side::Bottom => RECT { top: m.bottom, bottom: m.bottom + 1, ..m },
-        Side::Left => RECT { left: m.left - 1, right: m.left, ..m },
-        Side::Right => RECT { left: m.right, right: m.right + 1, ..m },
+        None => RECT { top: m.top - 1, bottom: m.top, ..m },
+        Some(Side::Bottom) => RECT { top: m.bottom, bottom: m.bottom + 1, ..m },
+        Some(Side::Left) => RECT { left: m.left - 1, right: m.left, ..m },
+        Some(Side::Right) => RECT { left: m.right, right: m.right + 1, ..m },
     };
     !unsafe { MonitorFromRect(&strip, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
@@ -229,8 +240,8 @@ pub fn mouse_down() -> bool {
 pub fn watch(hwnd: HWND) {
     let on = crate::with_app(|a| a.hidden) == Some(false);
     STATE.with_borrow_mut(|s| {
-        if !on || !(s.zone.edge || bar::auto_hides()) {
-            (s.every, s.edge, s.dock) = (0, Edge::Used, Edge::Used); // po powrocie kursor może już stać przy krawędzi
+        if !on || !(s.zone.edge || bar::auto_hides() || crate::top_hides()) {
+            (s.every, s.edge, s.dock, s.top) = (0, Edge::Used, Edge::Used, Edge::Used); // po powrocie kursor może już stać przy krawędzi
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_EDGE);
             }
@@ -242,13 +253,16 @@ pub fn watch(hwnd: HWND) {
 }
 
 pub fn poll(hwnd: HWND) {
-    let Some(p) = crate::cursor() else { return };
+    // Ekran blokady albo pytanie UAC: kursora tu nie ma, więc wysunięte rzeczy mogą się schować.
+    let p = crate::cursor().unwrap_or(POINT { x: i32::MIN / 2, y: i32::MIN / 2 });
     let m = side::monitor(hwnd).rcMonitor;
     let soft = (SOFT * unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0) as i32;
     bar::check_away(p);
+    crate::check_top(p);
+    let at_top = crate::top_tucked() && at_top(p, m, soft) && (at_top(p, m, 1) || neighbour(m, None));
     let dock = bar::dock_zone();
-    let at = |zone: (Side, f64, f64)| in_zone(p, m, soft, zone) && (in_zone(p, m, 1, zone) || neighbour(m, zone.0));
-    let (open, reveal) = STATE.with_borrow_mut(|s| {
+    let at = |zone: (Side, f64, f64)| in_zone(p, m, soft, zone) && (in_zone(p, m, 1, zone) || neighbour(m, Some(zone.0)));
+    let (open, reveal, top) = STATE.with_borrow_mut(|s| {
         // Na krawędzi wspólnej z dokiem jego odcinek należy do niego.
         let at_dock = dock.is_some_and(at);
         let inside = s.zone.edge && !at_dock && at((Side::Right, s.zone.from, s.zone.to));
@@ -258,13 +272,17 @@ pub fn poll(hwnd: HWND) {
         let hidden = at_dock && bar::is_tucked();
         let covered = hidden && (mouse_down() || dock.is_some_and(|d| d.0 == Side::Right) && side::is_open());
         let (dock, reveal) = s.dock.next(hidden, covered, now, s.delay);
-        (s.edge, s.dock) = (next, dock);
-        let every = if matches!(next, Edge::Waiting(_)) || matches!(dock, Edge::Waiting(_)) { NEAR_MS } else { IDLE_MS };
+        let (top, show_top) = s.top.next(at_top, at_top && mouse_down(), now, s.delay);
+        (s.edge, s.dock, s.top) = (next, dock, top);
+        let every = if [next, dock, top].iter().any(|e| matches!(e, Edge::Waiting(_))) { NEAR_MS } else { IDLE_MS };
         if std::mem::replace(&mut s.every, every) != every {
             unsafe { SetTimer(Some(hwnd), TIMER_EDGE, every, None) };
         }
-        (open, reveal)
+        (open, reveal, show_top)
     });
+    if top {
+        crate::show_top(true);
+    }
     if open {
         side::open_by_mouse();
     }

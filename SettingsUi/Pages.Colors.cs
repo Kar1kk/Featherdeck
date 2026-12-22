@@ -49,7 +49,7 @@ internal sealed partial class SettingsWindow
     {
         var c = S.Palette;
         var (preview, outline, mark) = PalettePreview();
-        var p = new Page("Colors", "Pick a color. The island, desktop widgets, this window and Windows follow it right away.") { Pinned = preview };
+        var p = new Page("Colors", "Pick a color. The island, desktop widgets and this window follow it right away. Windows follows only if you turn it on below.") { Pinned = preview };
 
         var custom = new ColorButton(c.Color, alpha: false);
         var ownDot = Dot(c.Color, 36);

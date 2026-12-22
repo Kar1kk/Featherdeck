@@ -2,6 +2,7 @@
 name = "featherdeck"
 version = "0.2.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 windows-numerics = "0.3.1" # już zależność crate'u windows; potrzebna wprost dla Vector2 w DrawTextLayout

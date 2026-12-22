@@ -169,6 +169,23 @@ pub enum Entrance {
     Fade,
 }
 
+/// `SongProgress`: wygląd odtworzonej części paska utworu na wyspie. Bez pełnych animacji stoi w miejscu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Progress {
+    Wave,
+    Bars,
+    Dots,
+    /// Prosta linia, po której płynie światło.
+    Glow,
+    Line,
+}
+
+impl Progress {
+    pub fn parse(s: &str) -> Self {
+        match s { "bars" => Self::Bars, "dots" => Self::Dots, "glow" => Self::Glow, "line" => Self::Line, _ => Self::Wave }
+    }
+}
+
 /// Styl, tempo i wejście; działają tylko przy `Level::Full`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Look {
@@ -200,6 +217,7 @@ thread_local! {
     /// Wszystkie okna rysuje jeden wątek. Testy biorą styl ze zmiennej `STYL` (np. „bouncy fast slide”), więc każdy arkusz
     /// klatek da się obejrzeć w każdym stylu.
     static LOOK: Cell<Look> = Cell::new(start_look());
+    pub static PROGRESS: Cell<Progress> = const { Cell::new(Progress::Wave) };
 }
 
 fn start_look() -> Look {
@@ -239,6 +257,7 @@ pub fn reload() {
     let text = |key: &HSTRING| all.as_ref().and_then(|o| o.GetNamedString(key).ok()).unwrap_or_default().to_string();
     LEVEL.store(parse(&text(h!("Animations")), on.as_bool()) as u8, Relaxed);
     LOOK.set(Look::parse(&text(h!("AnimationStyle")), &text(h!("AnimationSpeed")), &text(h!("AnimationEntrance"))));
+    PROGRESS.set(Progress::parse(&text(h!("SongProgress"))));
 }
 
 pub fn level() -> Level {
