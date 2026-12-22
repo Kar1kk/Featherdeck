@@ -76,6 +76,8 @@ struct Sheet {
 
 thread_local! {
     static SHEET: RefCell<Option<Sheet>> = const { RefCell::new(None) };
+    /// Niedokończone zadanie: panel znika po kliknięciu obok, np. żeby coś sprawdzić.
+    static DRAFT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn with<R>(f: impl FnOnce(&mut Sheet) -> R) -> Option<R> {
@@ -148,7 +150,8 @@ fn close() {
 /// Bez animacji: gra przejęła ekran albo Featherdeck się zamyka.
 pub fn close_now() {
     // Poza pożyczonym stanem: DestroyWindow wysyła komunikaty od razu.
-    if let Some(s) = SHEET.with(|x| x.try_borrow_mut().ok().and_then(|mut x| x.take())) {
+    if let Some(mut s) = SHEET.with(|x| x.try_borrow_mut().ok().and_then(|mut x| x.take())) {
+        DRAFT.set(s.view.field.take());
         unsafe {
             let _ = DestroyWindow(s.hwnd);
         }
@@ -168,11 +171,13 @@ unsafe fn create() -> Result<Sheet> {
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class, w!("Featherdeck.Side"), WS_POPUP,
             mon.rcMonitor.left, mon.rcMonitor.top, 0, 0, None, None, Some(inst.into()), None,
         )?;
+        let mut view = right::Right::default();
+        view.field.insert(&DRAFT.take());
         Ok(Sheet {
             hwnd, island, canvas: Canvas::new()?,
             mouse: Default::default(), tracking: false, open: true, hidden: Value::at(TRAVEL),
             typing: false, by_mouse: false, away: None,
-            view: Default::default(),
+            view,
         })
     }
 }

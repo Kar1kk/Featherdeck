@@ -76,27 +76,44 @@ internal static class Backup
     {
         get
         {
-            DateTime stamp = default;
-            try { if (File.Exists(Store.BackupPath)) stamp = File.GetLastWriteTimeUtc(Store.BackupPath); }
-            catch { /* plik chwilowo niedostępny – zostaje wersja z pamięci */ }
+            DateTime stamp = File.Exists(Store.BackupPath) ? File.GetLastWriteTimeUtc(Store.BackupPath) : default;
             if (_data != null && stamp == _stamp) return _data;
-            _stamp = stamp;
             _data = null;
-            try
+            Dictionary<string, string>? data = null;
+            if (stamp != default)
             {
-                if (stamp != default)
-                    _data = Store.FromJson<Dictionary<string, string>>(File.ReadAllText(Store.BackupPath));
+                // Plik zajęty albo niedostępny to wyjątek: pusta kopia skasowałaby przy najbliższym zapisie wszystkie oryginały.
+                string text = File.ReadAllText(Store.BackupPath);
+                try { data = Store.FromJson<Dictionary<string, string>>(text); }
+                catch (System.Text.Json.JsonException ex)
+                {
+                    File.Move(Store.BackupPath, Store.BackupPath + ".uszkodzona", true);
+                    Log.Write("Uszkodzona kopia odłożona do backup.json.uszkodzona: " + ex.Message);
+                    stamp = default;
+                }
             }
-            catch (Exception ex) { Log.Write("Kopia: " + ex.Message); }
-            return _data ??= new Dictionary<string, string>();
+            _stamp = stamp;
+            return _data = data ?? new Dictionary<string, string>();
         }
     }
 
     public static IReadOnlyDictionary<string, string> All
     {
-        get { lock (Gate) return new Dictionary<string, string>(Data); }
+        get
+        {
+            lock (Gate)
+            {
+                try { return new Dictionary<string, string>(Data); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Write("Kopia: " + ex.Message);
+                    return new Dictionary<string, string>();
+                }
+            }
+        }
     }
 
+    /// <summary>Wyjątek, gdy oryginału nie udało się zapisać: wtedy ustawienia nie wolno zmienić.</summary>
     public static void Remember(string id, Func<string> current)
     {
         lock (Gate)
@@ -121,11 +138,14 @@ internal static class Backup
     {
         try
         {
-            Directory.CreateDirectory(Store.Dir);
-            File.WriteAllText(Store.BackupPath, Store.ToJson(data));
+            Store.Replace(Store.BackupPath, Store.ToJson(data));
             _stamp = File.GetLastWriteTimeUtc(Store.BackupPath);
         }
-        catch (Exception ex) { Log.Write("Kopia: " + ex.Message); }
+        catch
+        {
+            _data = null; // w pamięci jest już zmiana, której nie ma na dysku
+            throw;
+        }
     }
 
     /// <summary>Przywraca jedną poprawkę do stanu sprzed zmian.</summary>

@@ -26,6 +26,7 @@ internal static class SettingsApp
             return 0;
         }
 
+        if (shot == null && !check && Store.MakeStrict()) Store.NotifyIsland();
         Loc.Set(Store.LoadSettings().Language);
         // Paleta M3 wyspy jest zawsze ciemna, więc okno też.
         var app = new Application { ThemeMode = ThemeMode.Dark };

@@ -238,6 +238,28 @@ internal sealed partial class SettingsWindow
         _saveTimer.Stop();
         File.Delete(Store.BackupPath);
 
+        // Uszkodzone ustawienia zostawiają kopię, a zbędny przecinek znika, bo wyspa by go nie przyjęła.
+        string saved = File.ReadAllText(Store.SettingsPath);
+        File.WriteAllText(Store.SettingsPath, "{\"Language\":");
+        Is(Store.DesktopSwitch() == null && !Store.MakeStrict() && File.ReadAllText(Store.SettingsPath + ".uszkodzona") == "{\"Language\":", "uszkodzone ustawienia bez kopii");
+        File.Delete(Store.SettingsPath + ".uszkodzona");
+        File.WriteAllText(Store.SettingsPath, "{\"SongProgress\":\"dots\",}");
+        Is(Store.MakeStrict() && !Store.MakeStrict() && Store.LoadSettings().SongProgress == "dots", "zbędny przecinek w ustawieniach");
+        File.WriteAllText(Store.SettingsPath, saved);
+
+        // Kopia ustawień Windows: bez zapisanego oryginału nie ma zmiany, a uszkodzony plik zostaje na dysku.
+        string value = "1";
+        var tweak = new Tweaks.Tweak { Id = "proba", Group = "", Title = "Próba", Read = () => value, Write = v => value = v };
+        Directory.CreateDirectory(Store.BackupPath + ".tmp"); // blokuje zapis
+        Is(!tweak.Apply("0") && value == "1", "ustawienie zmienione mimo nieudanej kopii");
+        Is(!tweak.Apply("0") && value == "1", "druga próba uznała niezapisaną kopię za zapisaną");
+        Directory.Delete(Store.BackupPath + ".tmp");
+        Is(tweak.Apply("0") && value == "0" && Tweaks.Backup.Restore(tweak) && value == "1", "ustawienie nie wróciło z kopii");
+        File.WriteAllText(Store.BackupPath, "{\"accent\":");
+        Is(tweak.Apply("0") && File.ReadAllText(Store.BackupPath + ".uszkodzona") == "{\"accent\":", "uszkodzona kopia nadpisana");
+        File.Delete(Store.BackupPath);
+        File.Delete(Store.BackupPath + ".uszkodzona");
+
         static IEnumerable<string> Shown(DependencyObject at)
         {
             if (at is TextBlock block) yield return block.Text;

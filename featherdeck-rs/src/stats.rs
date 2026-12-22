@@ -4,7 +4,7 @@ use crate::lang::tr;
 use std::time::Instant;
 use windows::{
     Wdk::Graphics::Direct3D::*, Win32::Foundation::*, Win32::NetworkManagement::IpHelper::*,
-    Win32::NetworkManagement::Ndis::*, Win32::System::SystemInformation::*, Win32::System::Threading::GetSystemTimes,
+    Win32::System::SystemInformation::*, Win32::System::Threading::GetSystemTimes,
 };
 
 #[derive(Default)]
@@ -66,7 +66,8 @@ fn busy_pct(idle: u64, total: u64) -> f32 {
     if total == 0 { 0.0 } else { (100.0 * (1.0 - idle as f64 / total as f64)).clamp(0.0, 100.0) as f32 }
 }
 
-/// Suma bajtów fizycznych kart sieciowych (bez pętli zwrotnej, tuneli i sterowników filtrujących, które dublują ruch).
+/// Suma bajtów fizycznych kart sieciowych, także rozłączonych: licznik karty trwa od startu komputera i po jej włączeniu
+/// doszedłby cały naraz (bez pętli zwrotnej, tuneli i sterowników filtrujących, które dublują ruch).
 fn net_bytes() -> Option<(u64, u64)> {
     unsafe {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
@@ -77,7 +78,7 @@ fn net_bytes() -> Option<(u64, u64)> {
             let flags = r.InterfaceAndOperStatusFlags._bitfield;
             let hardware = flags & 1 != 0;
             let filter = flags & 2 != 0;
-            if hardware && !filter && r.OperStatus == IfOperStatusUp {
+            if hardware && !filter {
                 rx += r.InOctets;
                 tx += r.OutOctets;
             }

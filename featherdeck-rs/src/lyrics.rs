@@ -2,7 +2,7 @@
 //! Wynik – także „brak tekstu” – trafia do pamięci podręcznej na dysku, więc każdy utwór pobiera się raz.
 
 use std::path::PathBuf;
-use windows::{Data::Json::*, Foundation::Uri, Web::Http::HttpClient, core::*};
+use windows::{Data::Json::*, Foundation::Uri, Web::Http::{HttpClient, HttpStatusCode}, core::*};
 
 /// Linijki: (czas początku w jednostkach 100 ns, tekst), posortowane po czasie.
 pub type Lyrics = Vec<(i64, String)>;
@@ -33,14 +33,12 @@ fn download(title: &str, artist: &str, album: &str, duration_s: i64) -> Result<S
     let esc = |s: &str| Uri::EscapeComponent(&HSTRING::from(s)).map(|h| h.to_string());
     let get = |url: String| -> Result<Option<String>> {
         let resp = http.GetAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?;
-        if !resp.IsSuccessStatusCode()? {
+        // „Nie ma” zapamiętujemy na tydzień, więc przeciążony serwer (429, 5xx) musi być błędem, a nie brakiem tekstu.
+        if matches!(resp.StatusCode()?, HttpStatusCode::NotFound | HttpStatusCode::BadRequest) {
             return Ok(None);
         }
+        resp.EnsureSuccessStatusCode()?;
         Ok(Some(resp.Content()?.ReadAsStringAsync()?.join()?.to_string()))
-    };
-    let synced = |o: &JsonObject| -> Option<String> {
-        let v = o.GetNamedValue(&HSTRING::from("syncedLyrics")).ok()?;
-        (v.ValueType().ok()? == JsonValueType::String).then(|| v.GetString().ok().map(|s| s.to_string())).flatten()
     };
 
     let url = format!(
@@ -56,14 +54,26 @@ fn download(title: &str, artist: &str, album: &str, duration_s: i64) -> Result<S
     let url = format!("https://lrclib.net/api/search?artist_name={}&track_name={}", esc(artist)?, esc(clean_title(title))?);
     if let Some(body) = get(url)? {
         if let Ok(list) = JsonArray::Parse(&HSTRING::from(body)) {
-            for i in 0..list.Size()? {
-                if let Some(l) = list.GetObjectAt(i).ok().as_ref().and_then(synced) {
-                    return Ok(l);
-                }
+            if let Some(l) = closest(&list, duration_s) {
+                return Ok(l);
             }
         }
     }
     Ok(String::new())
+}
+
+fn synced(o: &JsonObject) -> Option<String> {
+    let v = o.GetNamedValue(h!("syncedLyrics")).ok()?;
+    (v.ValueType().ok()? == JsonValueType::String).then(|| v.GetString().ok().map(|s| s.to_string())).flatten()
+}
+
+/// Tekst nagrania o najbliższej długości: wersja koncertowa albo remiks rozjeżdża się z muzyką.
+fn closest(list: &JsonArray, duration_s: i64) -> Option<String> {
+    (0..list.Size().ok()?)
+        .filter_map(|i| list.GetObjectAt(i).ok())
+        .filter_map(|o| Some((o.GetNamedNumber(h!("duration")).map_or(i64::MAX, |d| (d as i64).abs_diff(duration_s) as i64), synced(&o)?)))
+        .min_by_key(|(off, _)| *off)
+        .map(|(_, text)| text)
 }
 
 pub fn clean_title(t: &str) -> &str {
@@ -111,6 +121,13 @@ fn fnv(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nagranie_o_najblizszej_dlugosci() {
+        let list = JsonArray::Parse(h!(r#"[{"duration":300,"syncedLyrics":"koncert"},{"duration":201.4,"syncedLyrics":null},{"syncedLyrics":"bez"},{"duration":203,"syncedLyrics":"album"}]"#)).unwrap();
+        assert_eq!(closest(&list, 201).as_deref(), Some("album"));
+        assert_eq!(closest(&JsonArray::new().unwrap(), 201), None);
+    }
 
     #[test]
     fn parsuje_lrc() {

@@ -179,7 +179,10 @@ fn appbar_state(set: Option<u32>) -> u32 {
 pub fn hide() {
     let Some(mark) = mark() else { return };
     if !mark.exists() {
-        let _ = std::fs::write(&mark, appbar_state(None).to_string());
+        if let Err(e) = std::fs::write(&mark, appbar_state(None).to_string()) {
+            // Bez znacznika `restore` nie oddałby paska.
+            return crate::log(&format!("Pasek Windows zostaje, bo nie da się zapisać jego stanu: {e}"));
+        }
     }
     appbar_state(Some(ABS_AUTOHIDE));
     for h in taskbars() {
@@ -187,6 +190,27 @@ pub fn hide() {
             let _ = ShowWindow(h, SW_HIDE);
         }
     }
+}
+
+/// Otwarcie Startu albo wyszukiwania pokazuje pasek i Windows sam go już nie chowa: zostawałby do wysunięcia przy krawędzi.
+pub fn hide_again() {
+    unsafe {
+        let front = GetForegroundWindow();
+        let bars = taskbars();
+        // Pasek z fokusem jest właśnie klikany; schowa go następna zmiana okna.
+        if !bars.iter().any(|&h| IsWindowVisible(h).as_bool()) || bars.contains(&front) {
+            return;
+        }
+        if !is_cloaked(front) && window_exe(front).is_some_and(|exe| is_start(&exe)) {
+            return;
+        }
+    }
+    hide();
+}
+
+/// Start albo wyszukiwanie Windows.
+fn is_start(exe: &str) -> bool {
+    ["\\startmenuexperiencehost.exe", "\\searchhost.exe"].iter().any(|n| exe.ends_with(n))
 }
 
 /// Przywraca pasek, jeśli wyspa go ukryła (także w poprzednim, przerwanym uruchomieniu).
@@ -454,13 +478,13 @@ impl App {
                     }
                 }
                 Some(&h) if a.active && a.windows.len() == 1 => {
-                    let _ = ShowWindow(h, SW_MINIMIZE);
+                    let _ = ShowWindowAsync(h, SW_MINIMIZE); // zawieszony program nie może zatrzymać wyspy
                 }
                 Some(_) => {
                     // Przy kilku oknach kolejne kliknięcia przechodzą po nich, zaczynając od ostatnio używanego.
                     let h = if a.active { *a.windows.last().unwrap() } else { a.windows[0] };
                     if IsIconic(h).as_bool() {
-                        let _ = ShowWindow(h, SW_RESTORE);
+                        let _ = ShowWindowAsync(h, SW_RESTORE);
                     }
                     let _ = SetForegroundWindow(h);
                 }
@@ -533,6 +557,13 @@ mod tests {
         for k in keys {
             assert!(rs.contains(&format!("h!(\"{k}\")")), "wyspa nie czyta {k}");
         }
+    }
+
+    #[test]
+    fn pasek_zostaje_tylko_przy_starcie_i_wyszukiwaniu() {
+        assert!(is_start(r"c:\windows\systemapps\microsoft.windows.startmenuexperiencehost_cw5n1h2txyewy\startmenuexperiencehost.exe"));
+        assert!(is_start(r"c:\windows\systemapps\microsoftwindows.client.cbs_cw5n1h2txyewy\searchhost.exe"));
+        assert!(!is_start(r"c:\windows\explorer.exe"));
     }
 
     #[test]

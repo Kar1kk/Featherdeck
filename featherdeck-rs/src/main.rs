@@ -109,6 +109,8 @@ struct App {
     weather: Option<weather::Weather>,
     panel: Option<Panel>,
     scroll: usize,
+    /// Niepełny wiersz przewijania: gładzik przysyła dużo małych ruchów.
+    wheel: f32,
     started: Instant,
     tools: tools::Tools,
     volume: Option<system::Volume>,
@@ -160,6 +162,7 @@ impl App {
             weather: None,
             panel: None,
             scroll: 0,
+            wheel: 0.0,
             started: Instant::now(),
             tools: Default::default(),
             volume: None,
@@ -457,7 +460,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     (_, Some(Panel::Chat)) => chat::scroll(delta * 60.0),
                     (_, Some(p)) => {
                         let last = a.rows(p).saturating_sub(island::ROWS);
-                        a.scroll = a.scroll.saturating_add_signed(-delta.signum() as isize).min(last);
+                        a.wheel = if a.wheel * delta < 0.0 { delta } else { a.wheel + delta };
+                        let rows = a.wheel.trunc();
+                        a.wheel -= rows;
+                        a.scroll = a.scroll.saturating_add_signed(-rows as isize).min(last);
                     }
                     _ => {}
                 });
@@ -538,9 +544,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == TIMER_RECHECK => {
                 let _ = KillTimer(Some(hwnd), TIMER_RECHECK);
                 update_visibility();
+                bar::foreground_changed(); // Windows czasem pokazuje pasek dopiero po zmianie okna
             }
             WM_FOREGROUND => {
                 update_visibility();
+                bar::foreground_changed();
                 borders::focus(GetForegroundWindow());
                 dim::raise();
                 widgets::tick(); // pulpit mógł się właśnie odsłonić
@@ -575,6 +583,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 motion::reload(); // „Efekty animacji” w ustawieniach Windows
                 redraw();
                 widgets::tick();
+            }
+            // Przy wylogowaniu WM_DESTROY nie przychodzi, a pasek Windows zostałby przestawiony na autoukrywanie.
+            WM_ENDSESSION if wp.0 != 0 => {
+                bar::stop();
+                dim::stop(hwnd);
             }
             WM_DESTROY => {
                 let _ = windows::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);
@@ -1117,7 +1130,7 @@ unsafe fn paint(a: &mut App) -> Result<()> {
         let next_line = a.media.lyrics.as_ref().and_then(|l| l.get(line.map_or(0, |i| i + 1))).map(|n| n.0);
         match next_line.filter(|_| a.media.playing && !thin) {
             Some(t) => {
-                SetTimer(Some(a.hwnd), TIMER_LYRIC, ((t - pos) / 10_000).clamp(10, 60_000) as u32 + 5, None);
+                SetTimer(Some(a.hwnd), TIMER_LYRIC, ((t - pos) as f64 / a.media.speed() / 10_000.0).clamp(10.0, 60_000.0) as u32 + 5, None);
             }
             None => {
                 let _ = KillTimer(Some(a.hwnd), TIMER_LYRIC);
@@ -1271,6 +1284,11 @@ fn take_keyboard(hwnd: HWND) {
 /// Klawiatura wraca do okna sprzed czatu, a gdy go już nie ma – do następnego z wierzchu.
 fn give_keyboard_back() {
     let Some(Some((hwnd, back))) = with_app(|a| std::mem::take(&mut a.typing).then_some((a.hwnd, a.back))) else { return };
+    hand_over(hwnd, back);
+}
+
+/// Oddaje klawiaturę oknu `back`, a gdy już go nie ma, temu na wierzchu.
+fn hand_over(hwnd: HWND, back: HWND) {
     unsafe {
         // Prawy panel chowa się, gdy traci klawiaturę, więc nie ma jej do kogo oddać.
         let usable = back != hwnd && !side::is_ours(back) && IsWindowVisible(back).as_bool() && !IsIconic(back).as_bool() && !taskbar::is_cloaked(back);
@@ -1454,10 +1472,15 @@ fn show_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, &HSTRING::from(tr("Zamknij", "Quit")));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
+        let back = GetForegroundWindow();
         let _ = SetForegroundWindow(hwnd); // bez tego menu nie zamknie się po kliknięciu obok
         let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, p.x, p.y, hwnd, None).0 as usize;
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
+        // Zostawiona z klawiaturą wyspa zjadałaby pisanie, a Alt+F4 zamknąłby cały program. Ustawienia same biorą fokus.
+        if cmd != MENU_SETTINGS && GetForegroundWindow() == hwnd && with_app(|a| a.typing) == Some(false) {
+            hand_over(hwnd, back);
+        }
         match cmd {
             MENU_SETTINGS => open_settings(),
             MENU_WIDGETS => {

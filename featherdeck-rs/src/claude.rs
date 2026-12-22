@@ -88,7 +88,7 @@ impl Session {
                 return;
             }
             if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = ShowWindowAsync(h, SW_RESTORE); // zawieszony terminal nie może zatrzymać wyspy
             }
             let _ = SetForegroundWindow(h);
         }

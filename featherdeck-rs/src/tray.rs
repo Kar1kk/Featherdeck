@@ -247,14 +247,16 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
 
 /// Kliknięcie ikony tak, jak robi to Explorer: przy wersji 4 współrzędne kotwicy w wParam,
 /// zdarzenie i identyfikator w lParam; starsze programy dostają sam identyfikator i zdarzenie.
-pub fn click(i: usize, right: bool, anchor: POINT) {
+/// `button` to komunikat myszy: puszczenie przycisku albo dwuklik.
+pub fn click(i: usize, button: u32, anchor: POINT) {
     ICONS.with_borrow(|v| {
         let Some(icon) = v.get(i) else { return };
         unsafe {
             let mut pid = 0;
             GetWindowThreadProcessId(icon.hwnd, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
-            let msgs: &[u32] = match (right, icon.version >= 4) {
+            let msgs: &[u32] = match (button == WM_RBUTTONUP, icon.version >= 4) {
+                _ if button == WM_LBUTTONDBLCLK => &[WM_LBUTTONDBLCLK, WM_LBUTTONUP],
                 (false, true) => &[WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT],
                 (true, true) => &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU],
                 (false, false) => &[WM_LBUTTONDOWN, WM_LBUTTONUP],

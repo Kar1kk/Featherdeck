@@ -148,6 +148,9 @@ internal sealed class Page
         grid.Children.Add(texts);
         if (control != null)
         {
+            string name = ((TextBlock)texts.Children[0]).Text; // dla czytników ekranu
+            if (control is ToggleSwitch or ComboBox) System.Windows.Automation.AutomationProperties.SetName(control, name);
+            else if (control is ColorButton) System.Windows.Automation.AutomationProperties.SetHelpText(control, name);
             control.VerticalAlignment = VerticalAlignment.Center;
             control.Margin = new Thickness(18, 0, 0, 0);
             Grid.SetColumn(control, 1);
@@ -189,6 +192,7 @@ internal sealed class Page
         value.TextAlignment = TextAlignment.Right;
         value.VerticalAlignment = VerticalAlignment.Center;
         value.Margin = new Thickness(0, 0, 12, 0);
+        System.Windows.Automation.AutomationProperties.SetName(slider, Loc.T(title));
         slider.ValueChanged += (_, e) =>
         {
             value.Text = Format(e.NewValue);
@@ -237,25 +241,36 @@ internal sealed class Page
     public void Tweak(Tweak t, Action? changed = null)
     {
         string desc = t.NeedsExplorer ? (Loc.T(t.Desc) + " " + Loc.T("Wymaga ponownego uruchomienia Eksploratora.")).Trim() : t.Desc;
+        Action back = () => { }; // kontrolka znów pokazuje to, co jest w Windows
+        bool reverting = false;
         void Apply(string value)
         {
+            if (reverting) return;
             if (!t.Apply(value))
+            {
+                reverting = true;
+                back();
+                reverting = false;
                 MessageBox.Show(Loc.F("Windows odrzucił zmianę ustawienia „{0}”.", Loc.T(t.Title)), "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
             changed?.Invoke();
         }
 
         switch (t.Kind)
         {
             case TweakKind.Toggle:
-                Toggle(t.Title, desc, () => t.Current() == "1", v => Apply(v ? "1" : "0"));
+                var toggle = Toggle(t.Title, desc, () => t.Current() == "1", v => Apply(v ? "1" : "0"));
+                back = () => toggle.IsOn = t.Current() == "1";
                 break;
             case TweakKind.Choice:
-                Choice(t.Title, desc, t.Options, t.Current, Apply);
+                var combo = Choice(t.Title, desc, t.Options, t.Current, Apply);
+                back = () => combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == t.Current());
                 break;
             case TweakKind.Slider:
-                Slider(t.Title, desc, t.Min, t.Max, t.Step,
-                    () => double.TryParse(t.Current(), NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : t.Min,
+                double Now() => double.TryParse(t.Current(), NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : t.Min;
+                var slider = Slider(t.Title, desc, t.Min, t.Max, t.Step, Now,
                     v => Apply(((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture)), t.Unit);
+                back = () => slider.Value = Now();
                 break;
         }
         // Sklejony opis nie ma polskiego odpowiednika w słowniku, a sam opis poprawki go ma.

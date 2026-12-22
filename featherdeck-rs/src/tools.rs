@@ -100,16 +100,28 @@ impl Tools {
         self.save();
     }
 
-    /// Pliki usunięte lub przeniesione poza wyspą znikają z półki. Te z odłączonego dysku zostają.
+    /// Pliki usunięte lub przeniesione poza wyspą znikają z półki. Te z odłączonego dysku i z sieci zostają.
     pub fn prune_shelf(&mut self) {
         let before = self.shelf.len();
         self.shelf.retain(|p| {
+            if remote(p) {
+                return true;
+            }
             let p = std::path::Path::new(p);
             p.exists() || p.ancestors().last().is_some_and(|root| !root.exists())
         });
         if self.shelf.len() != before {
             self.save();
         }
+    }
+}
+
+/// Plik z sieci: niedostępny serwer potrafi trzymać pytanie o plik przez wiele sekund, a pyta wątek okna.
+pub fn remote(path: &str) -> bool {
+    const DRIVE_REMOTE: u32 = 4; // w windows-rs siedzi w module, którego nie potrzebujemy
+    match path.get(..3) {
+        Some(root) if root.ends_with(r":\") => unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root)) == DRIVE_REMOTE },
+        _ => path.starts_with(r"\\") && !path.starts_with(r"\\?\") || path.starts_with(r"\\?\UNC\"),
     }
 }
 
@@ -224,6 +236,17 @@ impl Timer {
 
 // ------------------------------------------------------------------ schowek
 
+/// Po każdej zmianie schowek czyta naraz kilka programów, więc pierwsza próba bywa odrzucona.
+pub fn open_clipboard(hwnd: HWND) -> Result<()> {
+    for _ in 0..4 {
+        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    unsafe { OpenClipboard(Some(hwnd)) }
+}
+
 /// Tekst ze schowka. Do historii (`history`) nie trafia to, co program oznaczył jako poufne (menedżery haseł);
 /// wklejanie na polecenie użytkownika działa zawsze.
 pub fn read_clipboard(hwnd: HWND, history: bool) -> Option<String> {
@@ -236,7 +259,7 @@ pub fn read_clipboard(hwnd: HWND, history: bool) -> Option<String> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
             return None;
         }
-        OpenClipboard(Some(hwnd)).ok()?;
+        open_clipboard(hwnd).ok()?;
         let text = (|| {
             // Ten format to DWORD: 0 zabrania zapisu w historii, 1 pozwala. Nieczytelny traktujemy jak zakaz.
             if history && has(allow) {
@@ -266,7 +289,8 @@ pub fn read_clipboard(hwnd: HWND, history: bool) -> Option<String> {
 pub fn write_clipboard(hwnd: HWND, text: &str) {
     let utf16: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if let Err(e) = open_clipboard(hwnd) {
+            crate::log(&format!("Schowek zajęty: {e}"));
             return;
         }
         let _ = EmptyClipboard();
@@ -378,6 +402,13 @@ mod tests {
         let mut t = Tools { shelf: vec![away.clone(), r"C:\Windows".into()], ..Default::default() };
         t.prune_shelf(); // nic nie ubywa, więc nie zapisuje prawdziwego state.json
         assert_eq!(t.shelf, [away.as_str(), r"C:\Windows"]);
+    }
+
+    #[test]
+    fn plik_z_sieci() {
+        for (path, want) in [(r"\\nas\dane\a.txt", true), (r"\\?\UNC\nas\a", true), (r"\\?\C:\a", false), (r"C:\Windows", false), ("ąę", false), ("", false)] {
+            assert_eq!(remote(path), want, "{path}");
+        }
     }
 
     #[test]

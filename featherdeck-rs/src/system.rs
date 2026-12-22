@@ -164,13 +164,13 @@ fn broadcast_theme() {
 }
 
 /// Rozgłoszenie zmiany ustawień bywa wolne (zawieszone okna), więc idzie w osobnym wątku.
-pub fn broadcast(area: &'static str) {
+pub fn broadcast(area: &'static str) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let area = HSTRING::from(area);
         let _ = SendMessageTimeoutW(
             HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(area.as_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None,
         );
-    });
+    })
 }
 
 /// Okno z ikonami pulpitu: pod Progman albo – po zmianie tapety – pod jednym z WorkerW.

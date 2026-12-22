@@ -700,7 +700,7 @@ impl Scene<'_> {
     fn shelf_row(&self, path: &str, r: Rect, a: f32) -> Result<()> {
         let (c, pal) = (self.c, &self.c.pal);
         let p = std::path::Path::new(path);
-        c.glyph(if p.is_dir() { icons::FOLDER } else { icons::DRAFT }, icon(20.0), rect(r.left, r.top, 20.0, ROW_H), pal.on_surface_variant, a)?;
+        c.glyph(if !crate::tools::remote(path) && p.is_dir() { icons::FOLDER } else { icons::DRAFT }, icon(20.0), rect(r.left, r.top, 20.0, ROW_H), pal.on_surface_variant, a)?;
         let name = p.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
         let left = r.left + 30.0;
         let w = c.width(&name, BODY)?.min((r.right - left) * 0.6);

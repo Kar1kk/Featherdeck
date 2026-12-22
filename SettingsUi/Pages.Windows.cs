@@ -46,11 +46,15 @@ internal sealed partial class SettingsWindow
 
     // ------------------------------------------------------------------ pasek zadań
 
+    /// <summary>Ustawienia, którymi steruje teraz wyspa i które sama odda: zmiana albo przywrócenie zgubiłyby ich pierwotną wartość.</summary>
+    bool Held(Tweak t) => t.Id == "taskbar-autohide" && S.Layout.Taskbar != "windows" || t.Id == "accent" && S.Palette.WindowsAccent;
+
     Page TaskbarPage()
     {
         var p = new Page("Pasek zadań");
         p.Section("Układ i zawartość");
-        foreach (var t in SystemTweaks.InGroup(SystemTweaks.Taskbar)) p.Tweak(t);
+        foreach (var t in SystemTweaks.InGroup(SystemTweaks.Taskbar).Where(t => !Held(t))) p.Tweak(t);
+        if (S.Layout.Taskbar != "windows") p.Note("Featherdeck keeps the Windows taskbar hidden while you use the dock or the top bar, so automatic hiding can’t be changed now.");
         return p;
     }
 
@@ -172,6 +176,7 @@ internal sealed partial class SettingsWindow
 
         _wall ??= new WallpaperColors();
         var w = _wall;
+        p.Note("Restoring brings back a picture. A slideshow or Windows Spotlight has to be turned on again in the settings of Windows.");
         p.Section("Generator gradientu");
         p.Color("Tło", null, () => w.WallBase, v => w.WallBase = v, alpha: false);
         p.Color("Plama 1 (lewa góra)", null, () => w.Wall1, v => w.Wall1 = v, alpha: false);
@@ -208,10 +213,12 @@ internal sealed partial class SettingsWindow
     Page RestorePage()
     {
         var p = new Page("Kopia i przywracanie", "Przed pierwszą zmianą każdego ustawienia Windows zapisywana jest jego oryginalna wartość. Stąd można ją przywrócić.");
-        var changed = SystemTweaks.All.Where(t => Backup.All.ContainsKey(t.Id)).ToList();
+        var changed = SystemTweaks.All.Where(t => Backup.All.ContainsKey(t.Id) && !Held(t)).ToList();
 
         p.Section("Zmienione ustawienia Windows");
-        if (changed.Count == 0) p.Note("Nic jeszcze nie zostało zmienione – wszystkie ustawienia Windows mają wartości oryginalne.");
+        bool held = SystemTweaks.All.Any(t => Backup.All.ContainsKey(t.Id) && Held(t)) || S.Palette.WindowsAccent;
+        if (held) p.Note("Featherdeck is using the Windows accent or taskbar right now. To get the original back, first turn off “Windows accent” on the Colors page or choose the Windows taskbar on the Dock & tray page.");
+        if (changed.Count == 0 && !held) p.Note("Nic jeszcze nie zostało zmienione – wszystkie ustawienia Windows mają wartości oryginalne.");
         foreach (var t in changed)
         {
             string original = t.Kind == TweakKind.Special ? Loc.T("zapisana wartość początkowa") : Loc.T("było:") + " " + t.Describe(Backup.All[t.Id]);
@@ -249,7 +256,7 @@ internal sealed partial class SettingsWindow
 
         p.Section("O programie");
         // Tłumaczenia są zapisane linijkami, więc każda idzie przez słownik osobno.
-        p.Note(Loc.T("Featherdeck 0.1 – pasek informacji u góry ekranu połączony z regulacją wyglądu Windows.") + "\n" +
+        p.Note(Loc.F("Featherdeck {0} – pasek informacji u góry ekranu połączony z regulacją wyglądu Windows.", typeof(Store).Assembly.GetName().Version?.ToString(3)) + "\n" +
                Loc.T("Zmiany systemowe są wykonywane przez rejestr bieżącego użytkownika i publiczne interfejsy Windows: bez uprawnień administratora, ") +
                Loc.T("bez sterowników i bez wstrzykiwania kodu do innych procesów. Dzięki temu nic nie psuje się po aktualizacjach systemu, ") +
                Loc.T("ale zakres jest węższy niż w narzędziach modyfikujących kod Eksploratora (np. przebudowa menu Start czy zegara w zasobniku)."));

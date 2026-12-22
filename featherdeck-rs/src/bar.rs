@@ -116,7 +116,10 @@ impl Form {
             kind, edge, shape: o.shape, mark: o.mark, h: slot + 2.0 * pad, pad, slot, gap: if islands { 2.0 * pad + GROUP_GAP } else { GROUP_GAP }, icon, rad,
             align: match (kind, o.align) { (Kind::Left, _) | (Kind::Dock, Align::Start) => 0.0, (Kind::Dock, Align::Middle) => 0.5, _ => 1.0 },
             spacing: o.spacing as f32, back: o.back as f32 / 100.0,
-            reserves: if kind == Kind::Dock { !o.auto_hide } else { top && rest == Rest::Show },
+            reserves: if kind == Kind::Dock { !o.auto_hide } else {
+                // Oba rogi to jeden pas na całą szerokość: rezerwowany dwa razy odsuwałby okna o podwójną wysokość.
+                top && rest == Rest::Show && (kind == Kind::Left || o.rest[1] != Rest::Show)
+            },
             hides: if kind == Kind::Dock { o.auto_hide } else { rest != Rest::Show }, line: kind != Kind::Dock && rest == Rest::Line, top,
         }
     }
@@ -325,6 +328,7 @@ fn apply(island: HWND, opt: Options) {
         unsafe {
             let inst = GetModuleHandleW(None)?;
             RegisterClassW(&WNDCLASSW {
+                style: CS_DBLCLKS, // część ikon zasobnika otwiera się dwuklikiem
                 lpfnWndProc: Some(proc),
                 hInstance: inst.into(),
                 lpszClassName: w!("Featherdeck.Strip"),
@@ -408,6 +412,13 @@ pub fn set_hidden(hidden: bool) {
         });
     } else {
         redraw_all();
+    }
+}
+
+/// Zmieniło się aktywne okno: pasek Windows ma być widoczny tylko przy Starcie i wyszukiwaniu.
+pub fn foreground_changed() {
+    if with_bar(|_| ()).is_some() {
+        taskbar::hide_again();
     }
 }
 
@@ -899,9 +910,14 @@ fn reserve(hwnd: HWND, edge: u32, mon: RECT, size: i32) {
     }
 }
 
+thread_local! {
+    /// Dwuklik ikony zasobnika poszedł już do jej programu razem z puszczeniem przycisku.
+    static DOUBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 enum Action {
     App(taskbar::App, bool),
-    Tray(usize, bool, POINT),
+    Tray(usize, u32, POINT),
     Desktop(usize),
     Volume,
     Panel,
@@ -921,8 +937,12 @@ fn on_click(hwnd: HWND, lp: LPARAM, button: u32) {
         }
         let middle = POINT { x: wr.left + ((r.left + r.right) / 2.0 * scale) as i32, y: wr.top + ((r.top + r.bottom) / 2.0 * scale) as i32 };
         match item {
+            Item::App(_) if button == WM_LBUTTONDBLCLK => None, // drugi klik przyjdzie jeszcze jako puszczenie
             Item::App(k) => Some(Action::App(b.apps.list.get(k)?.clone(), button == WM_MBUTTONUP)),
-            Item::Tray(k) => Some(Action::Tray(k, button == WM_RBUTTONUP, middle)),
+            Item::Tray(k) => {
+                DOUBLE.set(button == WM_LBUTTONDBLCLK);
+                Some(Action::Tray(k, button, middle))
+            }
             _ if button != WM_LBUTTONUP => None,
             Item::Desktop(k) => Some(Action::Desktop(k)),
             Item::Status(status::Kind::Volume) => Some(Action::Volume),
@@ -935,7 +955,7 @@ fn on_click(hwnd: HWND, lp: LPARAM, button: u32) {
     match action {
         Some(Action::App(a, true)) => a.launch(),
         Some(Action::App(a, false)) => a.click(),
-        Some(Action::Tray(k, right, anchor)) => tray::click(k, right, anchor),
+        Some(Action::Tray(k, button, anchor)) => tray::click(k, button, anchor),
         Some(Action::Desktop(k)) => desktops::switch_to(k),
         Some(Action::Volume) => {
             with_bar(|b| b.watcher.volume.as_ref().map(|v| v.toggle_mute()));
@@ -1006,10 +1026,17 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 with_bar(|b| b.apps.refresh()); // okna innych pulpitów znikają z listy
                 redraw_all();
             }
-            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => on_click(hwnd, lp, msg),
+            WM_LBUTTONDOWN => DOUBLE.set(false), // przycisk po dwukliku mógł zostać puszczony poza paskiem
+            WM_LBUTTONUP if DOUBLE.take() => {} // puszczenie po dwukliku, już wysłane
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONDBLCLK => on_click(hwnd, lp, msg),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             tray::WM_TRAY_CHANGED => redraw_tray(),
-            WM_DISPLAYCHANGE | WM_DPICHANGED => redraw_all(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                if msg == WM_DPICHANGED {
+                    with_bar(|b| b.apps.forget_icons()); // wczytane w dawnym rozmiarze byłyby rozmyte
+                }
+                redraw_all();
+            }
             WM_STRIP_APPBAR if wp.0 == ABN_STATECHANGE as usize => {
                 SetTimer(Some(hwnd), TIMER_RESERVE, RESERVE_DELAY, None);
             }
@@ -1243,6 +1270,9 @@ mod tests {
         let form = |json: &str, kind| Form::new(kind, &options(json));
         assert_eq!(form(r#"{"Taskbar":"dock"}"#, Kind::Dock).reserve(), None, "domyślnie dok się chowa i nie zabiera miejsca");
         assert_eq!(form(r#"{"Taskbar":"dock","DockAutoHide":true,"LeftRest":"show"}"#, Kind::Left).reserve(), Some(56.0), "a górne paski dalej tak");
+        let both = r#"{"Taskbar":"dock","LeftRest":"show","RightRest":"show"}"#;
+        assert_eq!([Kind::Left, Kind::Right].map(|k| form(both, k).reserve()), [Some(56.0), None], "dwa rogi to jeden pas");
+        assert_eq!(form(r#"{"Taskbar":"dock","RightRest":"show"}"#, Kind::Right).reserve(), Some(56.0), "sam prawy róg");
         let hidden = form(r#"{"Taskbar":"dock"}"#, Kind::Left);
         assert_eq!((hidden.reserve(), hidden.band()), (None, Some(56.0)), "chowana góra oddaje miejsce oknom, ale boczny dok staje pod nią");
         let bare = r#""ShowChat":false,"Desktops":"none","ShowTray":false,"ShowStatus":false"#;

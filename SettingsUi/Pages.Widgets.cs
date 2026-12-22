@@ -176,8 +176,7 @@ internal sealed partial class SettingsWindow
         void Poke(object? _, FileSystemEventArgs __) => Dispatcher.BeginInvoke(() =>
         {
             if (_saveTimer.IsEnabled || !File.Exists(Store.SettingsPath)) return; // zaraz i tak zapisze się to, co widać w oknie
-            bool on = Store.LoadSettings().Widgets.Desktop;
-            if (on == S.Widgets.Desktop) return;
+            if (Store.DesktopSwitch() is not { } on || on == S.Widgets.Desktop) return;
             S.Widgets.Desktop = on;
             if (_page == "widgets") Rebuild();
         });
@@ -234,12 +233,14 @@ internal sealed partial class SettingsWindow
 
         search.Click += (_, _) => Search();
         query.KeyDown += (_, e) => { if (e.Key == Key.Enter) Search(); };
+        Grid place = null!;
         results.SelectionChanged += (_, _) =>
         {
             int i = results.SelectedIndex;
             if (i < 0 || i >= matches.Count) return;
             (w.WeatherCity, w.WeatherLat, w.WeatherLon) = matches[i];
             query.Text = w.WeatherCity;
+            Line(place, 1).Text = Now();
             chosen();
             Changed();
         };
@@ -247,10 +248,10 @@ internal sealed partial class SettingsWindow
         var searchRow = new StackPanel { Orientation = Orientation.Horizontal };
         searchRow.Children.Add(query);
         searchRow.Children.Add(search);
-        string current = w.WeatherLat != 0 || w.WeatherLon != 0
+        string Now() => Loc.F("{0} Data from open-meteo.com; only the coordinates are sent.", w.WeatherLat != 0 || w.WeatherLon != 0
             ? string.Format(CultureInfo.InvariantCulture, Loc.T("Now: {0} ({1:0.##}°, {2:0.##}°)."), w.WeatherCity, w.WeatherLat, w.WeatherLon)
-            : Loc.T("No place chosen yet.");
-        p.Row("Place", Loc.F("{0} Data from open-meteo.com; only the coordinates are sent.", current), searchRow);
+            : Loc.T("No place chosen yet."));
+        place = p.Row("Place", Now(), searchRow);
         p.Row("Search results", "Pick the right place from the list.", results);
     }
 }

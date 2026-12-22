@@ -92,8 +92,10 @@ internal static class Accent
         {
             int v = int.Parse(parts[i], CultureInfo.InvariantCulture);
             if (v != 0) Reg.SetInt(Values[i].Path, Values[i].Name, v);
+            else Reg.Delete(Values[i].Path, Values[i].Name); // przed zmianą go nie było
         }
-        if (parts[^1].Length == 64) Reg.Set(AccentKey, "AccentPalette", Convert.FromHexString(parts[^1]), RegistryValueKind.Binary);
+        if (parts[^1] == "") Reg.Delete(AccentKey, "AccentPalette");
+        else if (parts[^1].Length == 64) Reg.Set(AccentKey, "AccentPalette", Convert.FromHexString(parts[^1]), RegistryValueKind.Binary);
         Announce();
     }
 }

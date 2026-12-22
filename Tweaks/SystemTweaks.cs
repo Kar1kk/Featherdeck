@@ -99,7 +99,7 @@ internal static class SystemTweaks
             Write = v =>
             {
                 var info = new Native.ANIMATIONINFO { cbSize = (uint)Marshal.SizeOf<Native.ANIMATIONINFO>(), iMinAnimate = v == "1" ? 1 : 0 };
-                Native.SpiAnimation(0x0049, info.cbSize, ref info, Persist);
+                Must(Native.SpiAnimation(0x0049, info.cbSize, ref info, Persist));
             },
         },
         Spi("fx-client-anim", "Animacje kontrolek i elementów w oknach", "Płynne przejścia przycisków, list i paneli.", 0x1042, 0x1043),
@@ -117,7 +117,7 @@ internal static class SystemTweaks
             Id = "fx-menu-delay", Group = Effects, Title = "Opóźnienie otwierania podmenu", Kind = TweakKind.Slider,
             Desc = "Im mniej, tym szybciej reagują menu.", Min = 0, Max = 600, Step = 10, Unit = " ms",
             Read = () => Native.SpiGet(0x006A, 0, out int v, 0) ? v.ToString(CultureInfo.InvariantCulture) : "400",
-            Write = v => Native.SpiSet(0x006B, uint.Parse(v, CultureInfo.InvariantCulture), 0, Persist),
+            Write = v => Must(Native.SpiSet(0x006B, uint.Parse(v, CultureInfo.InvariantCulture), 0, Persist)),
         },
         RegToggle("fx-scrollbars", Effects, "Zawsze pokazuj paski przewijania", "Dotyczy nowoczesnych aplikacji; działa po ich ponownym otwarciu.",
             @"Control Panel\Accessibility", "DynamicScrollbars", 0, 1, 1, null),
@@ -162,10 +162,15 @@ internal static class SystemTweaks
         Write = v =>
         {
             bool on = v == "1";
-            if (viaParam) Native.SpiSet(set, on ? 1u : 0u, 0, Persist);
-            else Native.SpiSet(set, 0, on ? 1 : 0, Persist);
+            Must(viaParam ? Native.SpiSet(set, on ? 1u : 0u, 0, Persist) : Native.SpiSet(set, 0, on ? 1 : 0, Persist));
         },
     };
+
+    /// <summary>Odmowa Windows jako wyjątek: inaczej uchodziłaby za udaną zmianę, a przywracanie zapomniałoby oryginał.</summary>
+    static void Must(bool ok)
+    {
+        if (!ok) throw new System.ComponentModel.Win32Exception();
+    }
 
     static void Announce(string? area, bool refreshViews)
     {

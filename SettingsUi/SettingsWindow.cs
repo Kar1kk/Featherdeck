@@ -137,6 +137,7 @@ internal sealed partial class SettingsWindow : Window
         var autostartText = Fl.Text("Start with Windows", 14);
         autostartText.VerticalAlignment = VerticalAlignment.Center;
         autostartRow.Children.Add(autostartText);
+        System.Windows.Automation.AutomationProperties.SetName(_autostart, autostartText.Text);
         _autostart.Toggled += v =>
         {
             try { Tweaks.Shell.Autostart = v; }

@@ -455,6 +455,12 @@ internal static class LocPl
         ["Reset island settings"] = "Przywróć domyślne ustawienia wyspy",
         ["Colors, taskbar mode, panels, chat agents and widgets go back to their defaults. Saved API keys are deleted."] =
             "Kolory, tryb paska zadań, panele, agenci czatu i widżety wracają do domyślnych. Zapisane klucze API są usuwane.",
+        ["Featherdeck keeps the Windows taskbar hidden while you use the dock or the top bar, so automatic hiding can’t be changed now."] =
+            "Gdy używasz doku albo górnego paska, Featherdeck trzyma pasek Windows schowany, więc automatycznego ukrywania nie da się teraz zmienić.",
+        ["Featherdeck is using the Windows accent or taskbar right now. To get the original back, first turn off “Windows accent” on the Colors page or choose the Windows taskbar on the Dock & tray page."] =
+            "Featherdeck steruje teraz akcentem albo paskiem zadań Windows. Żeby odzyskać oryginał, najpierw wyłącz „Akcent Windows” na stronie „Kolory” albo wybierz pasek Windows na stronie „Dok i zasobnik”.",
+        ["Restoring brings back a picture. A slideshow or Windows Spotlight has to be turned on again in the settings of Windows."] =
+            "Przywracanie oddaje obraz. Pokaz slajdów albo „W centrum uwagi Windows” trzeba włączyć ponownie w ustawieniach Windows.",
         ["Reset the island settings?"] = "Przywrócić domyślne ustawienia wyspy?",
     };
 }

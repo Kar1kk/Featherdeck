@@ -32,13 +32,19 @@ pub struct Media {
     pub cover: Option<Arc<Cover>>,
     pub cover_id: u64,
     pub accent: Option<[f32; 3]>,
+    /// Tempo odtwarzania, np. 1.5 przy przyspieszonym filmie; None = zwykłe.
+    pub rate: Option<f64>,
 }
 
 impl Media {
     /// Bieżąca pozycja: przy odtwarzaniu dolicza czas od ostatniej aktualizacji.
     pub fn position_at(&self, now: i64) -> i64 {
-        let p = if self.playing && self.updated > 0 { self.position + (now - self.updated).max(0) } else { self.position };
+        let p = if self.playing && self.updated > 0 { self.position + ((now - self.updated).max(0) as f64 * self.speed()) as i64 } else { self.position };
         p.clamp(0, self.end.max(0))
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.rate.filter(|r| r.is_finite() && *r > 0.0).unwrap_or(1.0)
     }
 }
 
@@ -96,37 +102,44 @@ fn attach(mgr: &GlobalSystemMediaTransportControlsSessionManager) {
     }
     if let Ok(s) = mgr.GetCurrentSession() {
         let tokens = [
-            s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| { refresh(); Ok(()) })),
-            s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| { refresh(); Ok(()) })),
-            s.TimelinePropertiesChanged(&TypedEventHandler::new(|_, _| { refresh(); Ok(()) })),
+            s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| { refresh(true); Ok(()) })),
+            s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| { refresh(false); Ok(()) })),
+            s.TimelinePropertiesChanged(&TypedEventHandler::new(|_, _| { refresh(false); Ok(()) })),
         ];
         *SESSION.lock().unwrap() = Some((s, tokens.map(|t| t.unwrap_or(0))));
     }
-    refresh();
+    refresh(true);
 }
 
 /// Zdarzenia przychodzą równolegle: odczyt i zapis idą po kolei, żeby starszy odczyt nie nadpisał nowszego.
-fn refresh() {
+/// `cover`: okładka mogła się zmienić także przy tym samym tytule, bo przeglądarki podają ją chwilę po nim.
+fn refresh(cover: bool) {
     static REFRESH: Mutex<()> = Mutex::new(());
     let _one = REFRESH.lock().unwrap();
     let session = SESSION.lock().unwrap().as_ref().map(|(s, _)| s.clone());
-    let mut next = Media::default();
+    let prev = STATE.lock().unwrap().clone();
+    // Numer rośnie przez cały czas działania: wyspa po nim poznaje, czy ma już tę okładkę.
+    let mut next = Media { cover_id: prev.cover_id, ..Default::default() };
     if let Some(s) = &session {
         if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
             next.title = p.Title().map(|t| t.to_string()).unwrap_or_default();
             next.artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
             next.album = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
-            let prev = STATE.lock().unwrap().clone();
-            if prev.title == next.title && prev.artist == next.artist && prev.cover.is_some() {
-                (next.cover, next.cover_id, next.accent) = (prev.cover, prev.cover_id, prev.accent);
-            } else if let Some(c) = p.Thumbnail().ok().and_then(|t| decode_cover(&t).ok()) {
-                next.accent = accent(&c.pixels);
-                next.cover = Some(Arc::new(c));
-                next.cover_id = prev.cover_id + 1;
+            let same = prev.title == next.title && prev.artist == next.artist && prev.cover.is_some();
+            let new = if same && !cover { None } else { p.Thumbnail().ok().and_then(|t| decode_cover(&t).ok()) };
+            match new {
+                Some(c) if !prev.cover.as_ref().is_some_and(|old| old.pixels == c.pixels) => {
+                    next.accent = accent(&c.pixels);
+                    next.cover = Some(Arc::new(c));
+                    next.cover_id += 1;
+                }
+                None if !same => {}
+                _ => (next.cover, next.accent) = (prev.cover, prev.accent),
             }
         }
         if let Ok(i) = s.GetPlaybackInfo() {
             next.playing = i.PlaybackStatus() == Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            next.rate = i.PlaybackRate().and_then(|r| r.Value()).ok();
         }
         if let Ok(t) = s.GetTimelineProperties() {
             let start = t.StartTime().map(|x| x.Duration).unwrap_or(0);
@@ -196,20 +209,24 @@ fn request_lyrics(m: &Media) {
     });
 }
 
-/// Okładka z WinRT → WIC → 128×128 BGRA (premultiplied).
+/// Okładka z WinRT → WIC → BGRA (premultiplied), krótszy bok 128 px. Proporcje zostają, bo miniatury filmów nie są kwadratowe.
 fn decode_cover(thumb: &windows::Storage::Streams::IRandomAccessStreamReference) -> Result<Cover> {
     let stream = thumb.OpenReadAsync()?.join()?;
     unsafe {
         let istream: IStream = CreateStreamOverRandomAccessStream(&stream)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let frame = wic.CreateDecoderFromStream(&istream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let k = COVER_PX as f32 / w.min(h).max(1) as f32;
+        let [w, h] = [w, h].map(|x| ((x as f32 * k).round() as u32).clamp(COVER_PX, 4 * COVER_PX));
         let scaler = wic.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, COVER_PX, COVER_PX, WICBitmapInterpolationModeFant)?;
+        scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
         let conv = wic.CreateFormatConverter()?;
         conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut pixels = vec![0u8; (COVER_PX * COVER_PX * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), COVER_PX * 4, &mut pixels)?;
-        Ok(Cover { w: COVER_PX, h: COVER_PX, pixels })
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok(Cover { w, h, pixels })
     }
 }
 
@@ -274,6 +291,8 @@ mod tests {
         let m = Media { playing: true, position: 10, end: 100, updated: 1000, ..Default::default() };
         assert_eq!(m.position_at(1050), 60);
         assert_eq!(m.position_at(5000), 100);
+        assert_eq!(Media { rate: Some(1.5), ..m.clone() }.position_at(1050), 85);
+        assert_eq!(Media { rate: Some(0.0), ..m.clone() }.position_at(1050), 60);
         assert_eq!(Media { playing: false, ..m }.position_at(5000), 10);
     }
 }

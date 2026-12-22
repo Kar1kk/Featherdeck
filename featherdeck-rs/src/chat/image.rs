@@ -139,7 +139,7 @@ pub fn from_clipboard(hwnd: HWND) -> Option<Pasted> {
         let png = RegisterClipboardFormatW(w!("PNG")); // przeglądarki; zachowuje przezroczystość
         let has = |f: u32| f != 0 && IsClipboardFormatAvailable(f).is_ok();
         let kind = [CF_HDROP.0 as u32, png, CF_BITMAP.0 as u32].into_iter().find(|&f| has(f))?;
-        OpenClipboard(Some(hwnd)).ok()?;
+        crate::tools::open_clipboard(hwnd).ok()?;
         let got = GetClipboardData(kind).ok().and_then(|data| -> Option<Box<dyn FnOnce() -> Pasted>> {
             if kind == CF_HDROP.0 as u32 {
                 let files = crate::tools::files_in(HDROP(data.0));

@@ -48,6 +48,9 @@ internal sealed class ToggleSwitch : FrameworkElement
         {
             if (_on == value) return;
             _on = value;
+            if (System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(this) is Peer peer)
+                peer.RaisePropertyChangedEvent(System.Windows.Automation.TogglePatternIdentifiers.ToggleStateProperty,
+                    value ? System.Windows.Automation.ToggleState.Off : System.Windows.Automation.ToggleState.On, peer.ToggleState);
             // Kciuk się przesuwa, więc przy ograniczonych animacjach przeskakuje.
             BeginAnimation(ProgressProperty, Motion.Full ? Motion.Spring(Motion.Fast, 1).Go(Progress, value ? 1 : 0) : null);
             if (!Motion.Full) Progress = value ? 1 : 0;
@@ -79,10 +82,37 @@ internal sealed class ToggleSwitch : FrameworkElement
     protected override void OnMouseEnter(MouseEventArgs e) => InvalidateVisual();
     protected override void OnMouseLeave(MouseEventArgs e) => InvalidateVisual();
 
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    /// <summary>Tylko puszczenie po własnym naciśnięciu: samo potrafi przyjść z okna wyboru pliku zamkniętego dwuklikiem.</summary>
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
-        Flip();
+        if (!IsMouseCaptured) return;
+        bool over = new Rect(RenderSize).Contains(e.GetPosition(this));
+        ReleaseMouseCapture();
+        if (over) Flip();
         e.Handled = true;
+    }
+
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    /// <summary>Dla czytników ekranu: przełącznik z nazwą i stanem.</summary>
+    sealed class Peer(ToggleSwitch owner) : System.Windows.Automation.Peers.FrameworkElementAutomationPeer(owner), System.Windows.Automation.Provider.IToggleProvider
+    {
+        public System.Windows.Automation.ToggleState ToggleState => owner._on ? System.Windows.Automation.ToggleState.On : System.Windows.Automation.ToggleState.Off;
+        public void Toggle()
+        {
+            if (!IsEnabled()) throw new System.Windows.Automation.ElementNotEnabledException();
+            owner.Flip();
+        }
+        protected override System.Windows.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() => System.Windows.Automation.Peers.AutomationControlType.Button;
+        protected override string GetClassNameCore() => nameof(ToggleSwitch);
+        public override object GetPattern(System.Windows.Automation.Peers.PatternInterface pattern) =>
+            pattern == System.Windows.Automation.Peers.PatternInterface.Toggle ? this : base.GetPattern(pattern);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -306,6 +336,16 @@ internal sealed class ColorButton : Button
         };
         panel.SetResourceReference(Border.BackgroundProperty, "M3.surfaceContainerHighest");
         _popup = new Popup { Child = panel, PlacementTarget = this, Placement = PlacementMode.Bottom, StaysOpen = false, AllowsTransparency = true, HorizontalOffset = -10 };
+        // Okienko jest poza oknem, więc Tab do niego nie wchodzi: z klawiatury kolor wpisuje się kodem.
+        _popup.Opened += (_, _) => Dispatcher.BeginInvoke(() => { hex.Focus(); hex.SelectAll(); });
+        panel.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            hex.Text = Hex; // niedokończony kod nie zmienia koloru
+            _popup!.IsOpen = false;
+            Focus();
+            e.Handled = true;
+        };
         Commit(true, notify: false); // samo otwarcie niczego nie zmienia
         _popup.IsOpen = true;
     }

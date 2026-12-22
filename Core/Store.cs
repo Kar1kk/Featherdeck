@@ -46,7 +46,7 @@ public static class Store
     public static readonly string[] SettingsTitles = { SettingsTitle, "Featherdeck – settings" };
     public const string MsgReload = "Featherdeck.Reload";
     public const string MsgCommand = "Featherdeck.Command";
-    public const int CmdQuit = 1, CmdExpand = 2, CmdCollapse = 3, CmdToggleVisible = 4, CmdShot = 5, CmdNextTab = 6, CmdPrevTab = 7;
+    public const int CmdQuit = 1;
     /// <summary>Skróty czatu i panelu: zwolnij na czas nagrywania, przywróć, podaj zajęte (featherdeck-rs/src/access.rs).</summary>
     public const int CmdHotkeysOff = 8, CmdHotkeysOn = 9, CmdHotkeysStatus = 10;
     /// <summary>Polecenia dostępne jako „Featherdeck.exe --cmd nazwa" (np. pod skrót klawiszowy).</summary>
@@ -56,12 +56,6 @@ public static class Store
         return name switch
         {
             "quit" => CmdQuit,
-            "expand" => CmdExpand,
-            "collapse" => CmdCollapse,
-            "toggle" => CmdToggleVisible,
-            "shot" => CmdShot,
-            "next" => CmdNextTab,
-            "prev" => CmdPrevTab,
             _ => 0,
         };
     }
@@ -84,6 +78,26 @@ public static class Store
         var s = Read<AppSettings>(SettingsPath) ?? new AppSettings();
         Normalize(s);
         return s;
+    }
+
+    /// <summary>Główny przełącznik widżetów zapisany w pliku; null, gdy pliku nie da się odczytać.</summary>
+    public static bool? DesktopSwitch() => Read<AppSettings>(SettingsPath)?.Widgets.Desktop;
+
+    /// <summary>Komentarz albo zbędny przecinek w ręcznie edytowanym pliku: okno je przyjmuje, a wyspa odrzuciłaby cały plik, więc zapisujemy go czysto.</summary>
+    public static bool MakeStrict()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath)) return false;
+            using var _ = JsonDocument.Parse(File.ReadAllText(SettingsPath));
+            return false;
+        }
+        catch (JsonException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        if (Read<AppSettings>(SettingsPath) is not { } s) return false;
+        Normalize(s);
+        SaveSettings(s);
+        return true;
     }
 
     public static void SaveSettings(AppSettings s) => Write(SettingsPath, ToJson(s));
@@ -172,6 +186,9 @@ public static class Store
             catch (Exception ex)
             {
                 Log.Write($"Nie udało się odczytać {Path.GetFileName(path)}: {ex.Message}");
+                // Najbliższy zapis nadpisze plik domyślnymi, więc zostaje kopia do odzyskania.
+                try { File.Copy(path, path + ".uszkodzona", true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("Kopia uszkodzonego pliku: " + e.Message); }
                 return null;
             }
         }
@@ -222,14 +239,17 @@ public static class Store
 
     static void Write(string path, string text)
     {
-        try
-        {
-            Directory.CreateDirectory(Dir);
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, text);
-            File.Move(tmp, path, true);
-        }
+        try { Replace(path, text); }
         catch (Exception ex) { Log.Write($"Nie udało się zapisać {Path.GetFileName(path)}: {ex.Message}"); }
+    }
+
+    /// <summary>Podmienia cały plik naraz, żeby przerwany zapis nie zostawił połowy. Błąd zgłasza wyjątkiem.</summary>
+    public static void Replace(string path, string text)
+    {
+        Directory.CreateDirectory(Dir);
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, text);
+        File.Move(tmp, path, true);
     }
 
     /// <summary>Wyspa w Ruście.</summary>

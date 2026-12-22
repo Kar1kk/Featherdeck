@@ -115,6 +115,9 @@ impl Talk {
                 if let (Some(t), Some(m)) = (full, self.msgs.last_mut()) {
                     *m = Line::new(Who::Model, t);
                 }
+                if self.msgs.last().is_some_and(|m| m.who == Who::Model && m.text.is_empty()) {
+                    return self.take(turn, Event::Error(tr("Model zwrócił pustą odpowiedź.", "The model returned an empty answer.").into()), free);
+                }
                 self.cancel();
             }
             Event::Error(e) => {
@@ -348,7 +351,7 @@ impl Chat {
         }
         talk.msgs.push(Line { images: std::mem::take(&mut self.images), ..Line::new(Who::User, self.draft.take().trim()) });
         talk.forget();
-        let history = talk.msgs.iter().filter(|m| m.who != Who::Error).map(Msg::from).collect();
+        let history = alternating(talk.msgs.iter().filter(|m| m.who != Who::Error).map(Msg::from));
         talk.msgs.push(Line::new(Who::Model, ""));
         talk.turn += 1;
         let (turn, island, agent) = (talk.turn, island.0 as isize, self.agents[self.at].clone());
@@ -438,6 +441,21 @@ impl From<&Line> for Msg {
         let gone = if images.len() < m.images.len() { gone_mark() } else { "" };
         Self { user: m.who == Who::User, text: format!("{}{gone}", m.text), images }
     }
+}
+
+/// Pytania bez odpowiedzi (przerwane, zakończone błędem) łączy z następnym: część modeli odrzuca dwie wiadomości użytkownika pod rząd.
+fn alternating(msgs: impl Iterator<Item = Msg>) -> Vec<Msg> {
+    let mut out: Vec<Msg> = Vec::new();
+    for m in msgs {
+        match out.last_mut().filter(|l| l.user && m.user) {
+            Some(l) => {
+                l.text = [&l.text, &m.text].into_iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+                l.images.extend(m.images);
+            }
+            None => out.push(m),
+        }
+    }
+    out
 }
 
 /// Rozmowa dla modelu bez wzroku: stare obrazy nie mogą blokować każdego następnego pytania.
@@ -683,6 +701,10 @@ fn claude(agent: &Agent, history: &[Msg], turn: &Turn) -> Outcome<Option<String>
     // ANTHROPIC_API_KEY przełączyłby płatność z subskrypcji na API; CLAUDE* to znaczniki sesji, gdy wyspę uruchomił Claude Code.
     for (key, _) in std::env::vars_os() {
         let k = key.to_string_lossy().to_uppercase();
+        // Token z `claude setup-token` też jest z subskrypcji, a bez ścieżki do Git Bash CLI może nie ruszyć.
+        if matches!(k.as_str(), "CLAUDE_CODE_OAUTH_TOKEN" | "CLAUDE_CODE_GIT_BASH_PATH") {
+            continue;
+        }
         if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDECODE") || k.starts_with("CLAUDE_CODE_") {
             cmd.env_remove(key);
         }
@@ -1163,6 +1185,21 @@ pub mod tests {
         let mut rest = String::new();
         r.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, r#"{"error":"x"}"#);
+    }
+
+    #[test]
+    fn pytania_bez_odpowiedzi_ida_razem() {
+        let jpeg = |n| vec![Arc::new(vec![n])];
+        let msg = |user, text: &str, images| Msg { user, text: text.into(), images };
+        let all = alternating([msg(true, "a", jpeg(1)), msg(true, "", jpeg(2)), msg(true, "b", vec![]), msg(false, "c", vec![]), msg(true, "d", vec![])].into_iter());
+        assert_eq!(all.iter().map(|m| (m.user, m.text.as_str(), m.images.len())).collect::<Vec<_>>(), [(true, "a\n\nb", 2), (false, "c", 0), (true, "d", 0)]);
+    }
+
+    #[test]
+    fn pusta_odpowiedz_to_blad() {
+        let mut t = Talk { msgs: vec![Line::new(Who::User, "pytanie"), Line::new(Who::Model, "")], ..Default::default() };
+        assert_eq!(t.take(0, Event::Done(None), true).unwrap().text, "pytanie");
+        assert!(t.msgs.len() == 1 && t.msgs[0].who == Who::Error);
     }
 
     #[test]

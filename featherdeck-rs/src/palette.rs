@@ -543,6 +543,7 @@ fn compute(hwnd: HWND, mine: u32) -> bool {
     }
     let before = state.replace(p);
     let changed = before != Some(p);
+    let last = last_accent();
     export(&p, source, &wall);
     // Także po samym włączeniu opcji, gdy kolory zostały te same.
     static ACCENT_ON: AtomicBool = AtomicBool::new(false);
@@ -551,9 +552,9 @@ fn compute(hwnd: HWND, mine: u32) -> bool {
     if accent && (changed || !was_on) {
         backup_once();
         write_values(&accent_values(&p));
-        announce_accent();
-    } else if !cfg.accent && restore_accent(&[Some(p), before], was_on) {
-        announce_accent();
+        announce_accent(hwnd.is_invalid());
+    } else if !cfg.accent && restore_accent(&[Some(p), before], last, was_on) {
+        announce_accent(hwnd.is_invalid());
     }
     changed
 }
@@ -726,13 +727,22 @@ fn parse_backup(text: &str) -> Option<Vec<Vec<u8>>> {
     (values.len() == VALUES.len() && values.iter().enumerate().all(|(i, v)| v.is_empty() || v.len() == size(i))).then_some(values)
 }
 
+/// Akcent z ostatnio zapisanej palety. Po zmianie tapety przy wyłączonej wyspie tylko po nim widać, że kolor w rejestrze jest nasz.
+fn last_accent() -> Option<Rgb> {
+    let file = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(r"Featherdeck\palette.json");
+    let o = windows::Data::Json::JsonObject::Parse(&HSTRING::from(std::fs::read_to_string(file).ok()?)).ok()?;
+    parse_hex(&o.GetNamedString(h!("windowsAccent")).ok()?.to_string())
+}
+
 /// Po wyłączeniu opcji oddaje akcent sprzed Featherdecka. Akcentu wybranego w międzyczasie w Windows nie rusza: `ours` to palety,
-/// które mógł zapisać Featherdeck, a `was_on` mówi, że zapisał którąś na pewno. Kopia znika, żeby następne włączenie zapamiętało nowy stan.
-fn restore_accent(ours: &[Option<Palette>], was_on: bool) -> bool {
+/// które mógł zapisać Featherdeck, `last` to akcent z poprzedniego uruchomienia, a `was_on` mówi, że zapisał którąś na pewno. Kopia znika, żeby następne włączenie zapamiętało nowy stan.
+fn restore_accent(ours: &[Option<Palette>], last: Option<Rgb>, was_on: bool) -> bool {
     let Some(file) = backup_file() else { return false };
     let Some(old) = std::fs::read_to_string(&file).ok().and_then(|t| parse_backup(&t)) else { return false };
     let now = read_value(ACCENT_KEY, w!("AccentPalette"));
-    if !ours.iter().flatten().any(|p| accent_values(p)[0] == now) {
+    let at = 4 * OUTLINE_DARK;
+    let old_ours = last.is_some_and(|c| now.get(at..at + 3) == Some(&[c.red, c.green, c.blue][..]));
+    if !old_ours && !ours.iter().flatten().any(|p| accent_values(p)[0] == now) {
         if was_on {
             let _ = std::fs::remove_file(file); // użytkownik ma już nowszy akcent niż w kopii
         }
@@ -769,9 +779,12 @@ fn write_values(values: &[Vec<u8>]) {
     }
 }
 
-fn announce_accent() {
-    crate::system::broadcast("ImmersiveColorSet");
-    crate::system::broadcast("WindowsThemeElement");
+/// `wait`: proces zaraz się skończy, a razem z nim wątki, które to rozgłaszają.
+fn announce_accent(wait: bool) {
+    let told = ["ImmersiveColorSet", "WindowsThemeElement"].map(crate::system::broadcast);
+    if wait {
+        told.into_iter().for_each(|t| _ = t.join());
+    }
 }
 
 /// Paleta do zrzutów: z ustawień (inny profil: zmienna APPDATA), kolor i styl także z COLOR i STYLE; bez zapisu i bez akcentu Windows.
@@ -984,18 +997,22 @@ mod tests {
             backup_once(); // kolejny kolor nie nadpisuje kopii
             write_values(&accent_values(&red));
             assert_eq!(read()[0][28..], user[0][28..], "ósmy odcień zostaje systemowy");
-            assert!(!restore_accent(&[Some(blue)], false), "akcent spoza Featherdecka zostaje");
-            assert!(restore_accent(&[Some(blue), Some(red)], true));
+            assert!(!restore_accent(&[Some(blue)], None, false), "akcent spoza Featherdecka zostaje");
+            let [r, g, b] = red.accent_tones[OUTLINE_DARK];
+            assert!(restore_accent(&[Some(blue)], Some(Rgb::new(r, g, b)), false), "kolor zapisany przez poprzednie uruchomienie");
+            backup_once();
+            write_values(&accent_values(&red));
+            assert!(restore_accent(&[Some(blue), Some(red)], None, true));
             assert_eq!(read(), user);
-            assert!(!restore_accent(&[Some(blue), Some(red)], true), "drugi raz nie ma czego przywracać");
+            assert!(!restore_accent(&[Some(blue), Some(red)], None, true), "drugi raz nie ma czego przywracać");
             // Akcent zmieniony w Windows przy włączonej opcji: zostaje, a następne wyłączenie wraca do niego, nie do starej kopii.
             let picked: Vec<Vec<u8>> = user.iter().map(|v| v.iter().map(|b| b ^ 0x55).collect()).collect();
             backup_once();
             write_values(&picked);
-            assert!(!restore_accent(&[Some(blue)], true));
+            assert!(!restore_accent(&[Some(blue)], None, true));
             backup_once();
             write_values(&accent_values(&blue));
-            assert!(restore_accent(&[Some(blue)], true));
+            assert!(restore_accent(&[Some(blue)], None, true));
             assert_eq!(read()[0], picked[0]);
         });
         unsafe {
