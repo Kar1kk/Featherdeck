@@ -86,7 +86,7 @@ internal sealed partial class SettingsWindow
         {
             more.IsEnabled = Motion.Full;
             more.Opacity = Motion.Full ? 1 : 0.4;
-            why.Text = S.Animations == "full" ? "Windows has its animations turned off, so Featherdeck only fades. Turn them on below to pick a style." : "Style, speed and entrance work with Full animations.";
+            why.Text = Loc.T(S.Animations == "full" ? "Windows has its animations turned off, so Featherdeck only fades. Turn them on below to pick a style." : "Style, speed and entrance work with Full animations.");
             why.Visibility = Motion.Full ? Visibility.Collapsed : Visibility.Visible;
         }
         p.Add(MotionTiles("animations", S.Animations, null, v => { S.Animations = v; Allow(); },
@@ -118,12 +118,6 @@ internal sealed partial class SettingsWindow
                 ("fade", "Fade", "Both appear in place")));
         }, () => { });
         Allow();
-        p.Section("Song progress bar on the island");
-        p.Add(MotionTiles("progress", S.SongProgress, id => new ProgressPreview(id), v => S.SongProgress = v,
-            ("wave", "Wave", "A flowing wave"), ("bars", "Bars", "Like an equalizer"), ("dots", "Dots", "Swelling dots"),
-            ("glow", "Glow", "Light runs along the line"), ("line", "Line", "Plain, never moves")));
-        p.Section();
-        p.Note("It moves while music plays and the island is open, with Full animations. When paused it settles down.");
         p.Section("Animations and effects in Windows");
         p.Note("With “Control and element animations in windows” turned off, Featherdeck only fades, too.");
         foreach (var t in SystemTweaks.InGroup(SystemTweaks.Effects)) p.Tweak(t, () => Dispatcher.BeginInvoke(Allow, DispatcherPriority.Background)); // Windows musi najpierw ogłosić zmianę
@@ -142,8 +136,8 @@ internal sealed partial class SettingsWindow
             stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
             stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
             var tile = new RadioButton { GroupName = group, Content = stack, IsChecked = current == id, Margin = new Thickness(5, 0, 5, 0) };
-            System.Windows.Automation.AutomationProperties.SetName(tile, name);
-            System.Windows.Automation.AutomationProperties.SetHelpText(tile, desc);
+            System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(name));
+            System.Windows.Automation.AutomationProperties.SetHelpText(tile, Loc.T(desc));
             tile.SetResourceReference(StyleProperty, "M3.Tile");
             tile.Checked += (_, _) => { set(id); Changed(); show?.Play(); };
             tile.MouseEnter += (_, _) => show?.Play();
@@ -238,10 +232,11 @@ internal sealed partial class SettingsWindow
         }
 
         p.Section("Ustawienia wyspy");
-        p.Action("Reset island settings", "Colors, taskbar mode, panels and widgets go back to their defaults.", "Reset", () =>
+        p.Action("Reset island settings", "Colors, taskbar mode, panels, chat agents and widgets go back to their defaults. Saved API keys are deleted.", "Reset", () =>
         {
-            if (MessageBox.Show("Reset the island settings?", "Featherdeck", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
-            Motion.S = S = new AppSettings();
+            if (MessageBox.Show(Loc.T("Reset the island settings?"), "Featherdeck", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            foreach (var a in S.Chat.Agents) ChatKeys.Delete(a.Id);
+            Motion.S = S = new AppSettings { Language = S.Language };
             Store.Normalize(S);
             Changed();
             Rebuild();

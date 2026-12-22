@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Featherdeck</AssemblyName>
+    <RootNamespace>Wyspa</RootNamespace>
+    <Version>0.2.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\featherdeck.ico</ApplicationIcon>
+    <StartupObject>Wyspa.Program</StartupObject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- WPF0001: Fluent ThemeMode jest oznaczony jako eksperymentalny; CA1416: aplikacja jest tylko na Windows -->
+    <NoWarn>$(NoWarn);WPF0001;CA1416</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+    <!-- Oszczędność zasobów: bez wątku tła GC, zwarta sterta, szybki start -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Stara wyspa w C# (zastąpiona przez featherdeck-rs) – tylko do wglądu. -->
+    <Compile Remove="archiwum/**" />
+    <Compile Remove="featherdeck-rs/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Ten sam kształt logo co w wyspie. -->
+    <EmbeddedResource Include="Assets\logo.svg;Assets\logo-small.svg" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="6" />
+  </ItemGroup>
+
+</Project>

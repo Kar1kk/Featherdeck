@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace Wyspa.SettingsUi;
@@ -7,18 +8,18 @@ namespace Wyspa.SettingsUi;
 internal sealed partial class SettingsWindow : Window
 {
     AppSettings S;
-    readonly ListBox _nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
-    readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
-    readonly TextBlock _title = Fl.Text("", 32);
-    readonly TextBlock _subtitle = Fl.Text("", 13, secondary: true, wrap: true);
-    readonly TextBlock _status = Fl.Text("", 12, secondary: true);
-    readonly Button _statusButton;
-    readonly ToggleSwitch _autostart = new(Tweaks.Shell.Autostart);
-    readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
+    ListBox _nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
+    ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+    TextBlock _title = Fl.Text("", 32);
+    TextBlock _subtitle = Fl.Text("", 13, secondary: true, wrap: true);
+    TextBlock _status = Fl.Text("", 12, secondary: true);
+    Button _statusButton = null!;
+    ToggleSwitch _autostart = new(Tweaks.Shell.Autostart);
+    readonly DispatcherTimer _saveTimer = new();
     readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     string _page = "palette";
     Page _shown = null!;
-    readonly Border _pinned = new() { Margin = new Thickness(32, 0, 32, 0), MaxWidth = 980 };
+    Border _pinned = new() { Margin = new Thickness(32, 0, 32, 0), MaxWidth = 980 };
     /// <summary>Okno bez treści, które tylko buduje strony dla wyszukiwarki: na kopii ustawień i z własnymi polami stron.</summary>
     readonly bool _probe;
 
@@ -28,16 +29,14 @@ internal sealed partial class SettingsWindow : Window
     {
         S = Store.LoadSettings();
         Motion.S = S;
-        Title = Loc.English ? Store.SettingsTitles[1] : Store.SettingsTitle;
+        Loc.Set(S.Language);
         Width = 1120;
-        Height = 800; // niższe chowa ostatnią pozycję menu
+        Height = Math.Min(890, SystemParameters.WorkArea.Height); // niższe chowa ostatnią pozycję menu (menu się wtedy przewija)
         MinWidth = 980; // węższe ucina rząd gotowych kolorów
         MinHeight = 540;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI Variable Text");
         SetResourceReference(BackgroundProperty, "M3.surface");
-        _title.FontFamily = new FontFamily("Segoe UI Variable Display");
-        _nav.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "M3.NavItem");
         SourceInitialized += (_, _) => M3.TitleBar(this);
         ShowIcon();
         M3.Changed += () =>
@@ -48,6 +47,51 @@ internal sealed partial class SettingsWindow : Window
             if (!_wallShown.SequenceEqual(M3.Wallpaper)) Rebuild(); // nowa tapeta = nowe propozycje
             _showRoles?.Invoke();
         };
+        CommandBindings.Add(new CommandBinding(ApplicationCommands.Find, (_, _) => { _search.Focus(); _search.SelectAll(); }));
+        BuildShell();
+
+        _saveTimer.Tick += (_, _) =>
+        {
+            _saveTimer.Stop();
+            Store.SaveSettings(S);
+            Store.NotifyIsland();
+        };
+        WatchDesktopSwitch();
+        _statusTimer.Tick += (_, _) => UpdateStatus();
+        _statusTimer.Start();
+        Closed += (_, _) =>
+        {
+            if (_saveTimer.IsEnabled) { Store.SaveSettings(S); Store.NotifyIsland(); }
+        };
+
+        _nav.SelectedItem = _nav.Items.OfType<ListBoxItem>().FirstOrDefault(i => i.Tag as string == startPage) ?? _nav.Items[0];
+    }
+
+    ComboBox _language = null!;
+
+    /// <summary>Zmiana języka: całe wnętrze okna powstaje od nowa, a wyspa dowiaduje się przy zapisie.</summary>
+    void SetLanguage(string language)
+    {
+        S.Language = language;
+        Loc.Set(language);
+        (_nav, _scroll, _pinned, _autostart) = (new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent },
+            new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false },
+            new() { Margin = new Thickness(32, 0, 32, 0), MaxWidth = 980 }, new(Tweaks.Shell.Autostart));
+        (_title, _subtitle, _status) = (Fl.Text("", 32), Fl.Text("", 13, secondary: true, wrap: true), Fl.Text("", 12, secondary: true));
+        (_search, _hits, _noHits, _index) = (new() { Tag = Loc.T("Search settings"), MaxLength = 100 },
+            new() { Focusable = false, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed },
+            Fl.Text("No settings found. Try a different word.", 13, secondary: true, wrap: true), new());
+        BuildShell();
+        _nav.SelectedItem = _nav.Items.OfType<ListBoxItem>().First(i => i.Tag as string == _page);
+        Changed();
+    }
+
+    /// <summary>Lewa i prawa kolumna w bieżącym języku.</summary>
+    void BuildShell()
+    {
+        Title = Loc.English ? Store.SettingsTitles[1] : Store.SettingsTitle;
+        _title.FontFamily = new FontFamily("Segoe UI Variable Display");
+        _nav.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "M3.NavItem");
 
         // ---- lewa kolumna
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 18, 12, 14) };
@@ -58,8 +102,10 @@ internal sealed partial class SettingsWindow : Window
 
         AddHeader("ISLAND");
         AddNav("palette", "\uE790", "Colors");
+        AddNav("island", "\uE7F4", "Island");
         AddNav("dock", "\uE7C4", "Dock & tray");
         AddNav("panels", "\uE90D", "Panels");
+        AddNav("chat", "\uE8BD", "Chat");
         AddNav("widgets", "\uECA5", "Widgets");
         AddNav("hide", "\uED1A", "Hide in apps");
         AddHeader("WINDOWS");
@@ -98,6 +144,27 @@ internal sealed partial class SettingsWindow : Window
             UpdateStatus(); // gdy zapis się nie udał, przełącznik wraca
         };
 
+        // Kula ziemska i nazwy języków w ich własnym brzmieniu: da się znaleźć bez znajomości bieżącego języka.
+        _language = new ComboBox();
+        foreach (var (label, value) in new[] { (Loc.T("Automatic"), "auto"), ("Polski", "pl"), ("English", "en") })
+        {
+            var item = new ComboBoxItem { Content = label, Tag = value };
+            _language.Items.Add(item);
+            if (value == S.Language) _language.SelectedItem = item;
+        }
+        _language.SelectionChanged += (_, _) =>
+        {
+            // Po zdarzeniu, bo przebudowa wyrzuca tę listę.
+            if (_language.SelectedItem is ComboBoxItem { Tag: string v } && v != S.Language) Dispatcher.BeginInvoke(() => { SetLanguage(v); _language.Focus(); });
+        };
+        System.Windows.Automation.AutomationProperties.SetName(_language, "Język / Language");
+        var globe = Fl.Glyph("\uE774", 15);
+        (globe.Margin, globe.ToolTip) = (new Thickness(0, 0, 10, 0), "Język / Language");
+        var languageRow = new DockPanel { Margin = new Thickness(20, 10, 14, 0) };
+        DockPanel.SetDock(globe, Dock.Left);
+        languageRow.Children.Add(globe);
+        languageRow.Children.Add(_language);
+
         var menu = new Grid();
         menu.Children.Add(new ScrollViewer { Content = _nav, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(8, 0, 8, 0) });
         var search = SearchBox(menu);
@@ -108,10 +175,12 @@ internal sealed partial class SettingsWindow : Window
         DockPanel.SetDock(search, Dock.Top);
         DockPanel.SetDock(statusRow, Dock.Bottom);
         DockPanel.SetDock(autostartRow, Dock.Bottom);
+        DockPanel.SetDock(languageRow, Dock.Bottom);
         left.Children.Add(brand);
         left.Children.Add(search);
         left.Children.Add(statusRow);
         left.Children.Add(autostartRow);
+        left.Children.Add(languageRow);
         left.Children.Add(menu);
 
         // ---- prawa kolumna
@@ -134,23 +203,7 @@ internal sealed partial class SettingsWindow : Window
         grid.Children.Add(left);
         grid.Children.Add(right);
         Content = grid;
-
-        _saveTimer.Tick += (_, _) =>
-        {
-            _saveTimer.Stop();
-            Store.SaveSettings(S);
-            Store.NotifyIsland();
-        };
-        WatchDesktopSwitch();
-        _statusTimer.Tick += (_, _) => UpdateStatus();
-        _statusTimer.Start();
         UpdateStatus();
-        Closed += (_, _) =>
-        {
-            if (_saveTimer.IsEnabled) { Store.SaveSettings(S); Store.NotifyIsland(); }
-        };
-
-        _nav.SelectedItem = _nav.Items.OfType<ListBoxItem>().FirstOrDefault(i => i.Tag as string == startPage) ?? _nav.Items[0];
     }
 
     (Color, Color) _iconColors;
@@ -185,18 +238,21 @@ internal sealed partial class SettingsWindow : Window
     }
 
     /// <summary>Zapis z krótkim opóźnieniem – przeciąganie suwaka nie zapisuje pliku przy każdym pikselu.</summary>
-    void Changed()
+    void Changed(int delay = 60)
     {
         if (_probe) return;
         _saveTimer.Stop();
+        _saveTimer.Interval = TimeSpan.FromMilliseconds(delay);
         _saveTimer.Start();
     }
 
     /// <summary>Buduje stronę. Wywołuje to także wyszukiwarka, więc samo zbudowanie nie może niczego zapisać ani zmienić.</summary>
     Page Build(string id) => id switch
     {
+        "island" => IslandPage(),
         "dock" => TaskbarModePage(),
         "panels" => PanelsPage(),
+        "chat" => ChatPage(),
         "widgets" => WidgetsPage(),
         "hide" => HidePage(),
         "colors" => ColorsPage(),

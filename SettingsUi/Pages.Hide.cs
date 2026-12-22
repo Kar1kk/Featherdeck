@@ -5,7 +5,7 @@ using System.Windows.Media.Imaging;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Strona „Hide in apps”: przy czym wyspa, paski, panel i widżety znikają. Teksty po angielsku.</summary>
+/// <summary>Strona „Hide in apps”: przy czym wyspa, paski, panel i widżety znikają.</summary>
 internal sealed partial class SettingsWindow
 {
     Page HidePage()
@@ -41,7 +41,7 @@ internal sealed partial class SettingsWindow
         {
             if (Store.ExeName(app.Exe) is not { } exe)
             {
-                MessageBox.Show(this, "Featherdeck always stays visible in its own window.", "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, Loc.T("Featherdeck always stays visible in its own window."), "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             bool Same(string n) => n.Equals(exe, StringComparison.OrdinalIgnoreCase);
@@ -58,8 +58,8 @@ internal sealed partial class SettingsWindow
             string key = exe.ToLowerInvariant();
             string name = known.GetValueOrDefault(key) is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(exe);
             var remove = Fl.Btn("Remove", () => { list.Remove(exe); Edited(); });
-            System.Windows.Automation.AutomationProperties.SetName(remove, "Remove " + name);
-            var row = p.Row(name, key == "explorer.exe" ? "explorer.exe, only in folder windows, never on the desktop" : exe, remove);
+            System.Windows.Automation.AutomationProperties.SetName(remove, Loc.F("Remove {0}", name));
+            var row = p.Row(name, key == "explorer.exe" ? "explorer.exe, only in folder windows, never on the desktop" : exe, remove, raw: true);
             ((FrameworkElement)row.Children[0]).Margin = new Thickness(46, 0, 0, 0);
             var icon = AppIcon(FromBase64(known.GetValueOrDefault(key + "|ikona")), 30);
             icon.HorizontalAlignment = HorizontalAlignment.Left;
@@ -73,20 +73,23 @@ internal sealed partial class SettingsWindow
             foreach (var app in OpenApp.All().Where(a => !list.Contains(a.Exe, StringComparer.OrdinalIgnoreCase)))
             {
                 var text = new StackPanel();
-                text.Children.Add(Fl.Text(app.Name, 14));
-                var title = Fl.Text(app.Title, 12, secondary: true);
+                var label = Fl.Text("", 14);
+                label.Text = app.Name; // nazwy i tytuły programów bez tłumaczenia
+                text.Children.Add(label);
+                var title = Fl.Text("", 12, secondary: true);
+                title.Text = app.Title;
                 (title.MaxWidth, title.TextTrimming) = (320, TextTrimming.CharacterEllipsis);
                 text.Children.Add(title); // po samej nazwie nie poznasz np. gry w Javie
                 var item = new MenuItem { Header = text, Icon = AppIcon(app.Icon, 20) };
                 item.Click += (_, _) => Add(app);
                 menu.Items.Add(item);
             }
-            if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "No other open apps", IsEnabled = false });
+            if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = Loc.T("No other open apps"), IsEnabled = false });
             menu.IsOpen = true;
         };
         var file = Fl.Btn("Choose a file…", () =>
         {
-            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Programs|*.exe" };
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = Loc.T("Programs") + "|*.exe" };
             if (dialog.ShowDialog(this) == true) Add(OpenApp.FromFile(dialog.FileName));
         });
         file.Margin = new Thickness(8, 0, 0, 0);

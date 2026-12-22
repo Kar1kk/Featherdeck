@@ -6,14 +6,14 @@ using System.Windows.Threading;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Pozycja wyszukiwarki. Name, Place i About to teksty do porównań: po angielsku i po polsku, bez wielkich liter i ogonków.</summary>
+/// <summary>Pozycja wyszukiwarki. Name, Place i About to teksty do porównań: w obu językach, bez wielkich liter i ogonków.</summary>
 internal sealed record Hit(string Page, string Title, string Section, string Where, string Name, string Place, string About)
 {
     public static Hit From(string id, string page, Entry e)
     {
         string where = string.Join(" › ", new[] { page, e.Section }.Where(x => x != ""));
         return new(id, e.Title, e.Section, where, Both(e.Title), Both(page) + Both(e.Section), Both(e.Desc));
-        static string Both(string text) => Plain(text + " " + Loc.Polish(text));
+        static string Both(string text) => Plain(text + " " + Loc.Other(text));
     }
 
     /// <summary>Same małe litery i cyfry; każde słowo ma spację przed sobą, więc „ słowo” trafia tylko w początek słowa.</summary>
@@ -47,16 +47,16 @@ internal sealed record Hit(string Page, string Title, string Section, string Whe
         string[] words = plain.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return new();
         return all.Select(h => (Hit: h, Rank: h.Rank(words))).Where(x => x.Rank != null)
-            .OrderBy(x => x.Rank).ThenByDescending(x => x.Hit.Name.StartsWith(plain)).Select(x => x.Hit).ToList();
+            .OrderBy(x => x.Rank).ThenByDescending(x => x.Hit.Name.StartsWith(plain)).ThenByDescending(x => x.Hit.Where == "Page").Select(x => x.Hit).ToList();
     }
 }
 
 /// <summary>Wyszukiwarka ustawień nad menu. Spis bierze się z tego, co strony naprawdę budują, więc nowy wiersz trafia do niego sam.</summary>
 internal sealed partial class SettingsWindow
 {
-    readonly TextBox _search = new() { Tag = "Search settings", MaxLength = 100 };
-    readonly ListBox _hits = new() { Focusable = false, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed };
-    readonly TextBlock _noHits = Fl.Text("No settings found. Try a different word.", 13, secondary: true, wrap: true);
+    TextBox _search = new() { Tag = Loc.T("Search settings"), MaxLength = 100 };
+    ListBox _hits = new() { Focusable = false, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed };
+    TextBlock _noHits = Fl.Text("No settings found. Try a different word.", 13, secondary: true, wrap: true);
     List<Hit> _index = new();
     bool _indexing;
     /// <summary>Budowanie spisu: razem i najdłuższa pojedyncza strona, bo tyle najwyżej czeka naciśnięty klawisz.</summary>
@@ -66,10 +66,10 @@ internal sealed partial class SettingsWindow
     {
         var box = new Grid { Margin = new Thickness(12, 0, 12, 4) };
         _search.SetResourceReference(StyleProperty, "M3.Search");
-        System.Windows.Automation.AutomationProperties.SetName(_search, "Search settings");
+        System.Windows.Automation.AutomationProperties.SetName(_search, Loc.T("Search settings"));
         var key = Fl.Text("Ctrl+F", 11, secondary: true);
         var clear = Fl.Glyph("\uE711", 12);
-        clear.ToolTip = "Clear (Esc)";
+        clear.ToolTip = Loc.T("Clear (Esc)");
         clear.Cursor = Cursors.Hand;
         clear.Padding = new Thickness(8);
         clear.Background = Brushes.Transparent;
@@ -89,13 +89,12 @@ internal sealed partial class SettingsWindow
 
         _hits.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "M3.NavItem");
         ScrollViewer.SetHorizontalScrollBarVisibility(_hits, ScrollBarVisibility.Disabled);
-        System.Windows.Automation.AutomationProperties.SetName(_hits, "Search results");
+        System.Windows.Automation.AutomationProperties.SetName(_hits, Loc.T("Search results"));
         _noHits.Margin = new Thickness(20, 12, 20, 0);
         _noHits.Visibility = Visibility.Collapsed;
         menu.Children.Add(_hits);
         menu.Children.Add(_noHits);
 
-        CommandBindings.Add(new CommandBinding(ApplicationCommands.Find, (_, _) => { _search.Focus(); _search.SelectAll(); }));
         _search.GotKeyboardFocus += async (_, _) => await RefreshIndex();
         _search.TextChanged += (_, _) =>
         {
@@ -158,13 +157,15 @@ internal sealed partial class SettingsWindow
         foreach (var hit in hits)
         {
             var texts = new StackPanel();
-            texts.Children.Add(Fl.Text(hit.Title, 14, wrap: true));
-            var where = Fl.Text(hit.Where, 11.5, wrap: true);
+            var title = Fl.Text("", 14, wrap: true);
+            title.Text = hit.Title; // już w bieżącym języku, a bywa nazwą agenta lub programu
+            texts.Children.Add(title);
+            var where = Fl.Text(Loc.T(hit.Where), 11.5, wrap: true);
             where.Opacity = 0.8;
             texts.Children.Add(where);
             // Fokus zostaje w polu, więc strzałki i Enter działają także po kliknięciu wyniku.
             var item = new ListBoxItem { Tag = hit, Content = texts, Focusable = false, Padding = new Thickness(14, 8, 14, 9), Margin = new Thickness(0, 1, 0, 1), IsSelected = hit.Equals(chosen) };
-            System.Windows.Automation.AutomationProperties.SetName(item, $"{hit.Title}, {hit.Where}");
+            System.Windows.Automation.AutomationProperties.SetName(item, $"{hit.Title}, {Loc.T(hit.Where)}");
             foreach (TextBlock t in texts.Children) t.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(Foreground)) { Source = item });
             item.MouseLeftButtonUp += (_, _) => { _hits.SelectedItem = item; Open(item); };
             _hits.Items.Add(item);
@@ -188,6 +189,7 @@ internal sealed partial class SettingsWindow
         while (at >= 0 && !all[at].Element.IsVisible) at--;
         if (at < 0) { _scroll.ScrollToTop(); return null; }
         var target = all[at].Element;
+        _shown.Root.RenderTransform = Transform.Identity; // ramka nie idzie za wjeżdżającą stroną, więc ta od razu stoi na miejscu
         _scroll.ScrollToVerticalOffset(target.TranslatePoint(new Point(), _shown.Root).Y - _scroll.ViewportHeight / 3);
         _scroll.UpdateLayout();
         if (AdornerLayer.GetAdornerLayer(target) is { } layer)

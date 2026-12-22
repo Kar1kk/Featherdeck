@@ -2,8 +2,8 @@ namespace Wyspa;
 
 /// <summary>
 /// Jeden plik wykonywalny, dwa tryby:
-///   Wyspa.exe             – lekki proces wyspy działający w tle,
-///   Wyspa.exe --settings  – okno ustawień w osobnym procesie (po zamknięciu zwalnia całą pamięć).
+///   Featherdeck.exe             – lekki proces wyspy działający w tle,
+///   Featherdeck.exe --settings  – okno ustawień w osobnym procesie (po zamknięciu zwalnia całą pamięć).
 /// </summary>
 internal static class Program
 {
@@ -36,7 +36,7 @@ internal static class Program
         }
     }
 
-    /// <summary>Sama wyspa jest teraz w Ruście (wyspa-rs); Wyspa.exe bez argumentów tylko ją uruchamia,
+    /// <summary>Sama wyspa jest teraz w Ruście (featherdeck-rs); Featherdeck.exe bez argumentów tylko ją uruchamia,
     /// więc skrót w Menu Start, autostart i przycisk „Uruchom” w ustawieniach działają jak dawniej.</summary>
     static int RunIsland()
     {

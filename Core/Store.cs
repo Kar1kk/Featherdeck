@@ -4,11 +4,11 @@ using System.Text.Json.Nodes;
 
 namespace Wyspa.Core;
 
-/// <summary>Zapis i odczyt plików w %AppData%\Wyspa oraz powiadamianie procesu wyspy o zmianach.</summary>
+/// <summary>Zapis i odczyt plików w %AppData%\Featherdeck oraz powiadamianie procesu wyspy o zmianach.</summary>
 public static class Store
 {
-    /// <summary>Katalog danych. Zmienna WYSPA_DIR pozwala go przenieść – testy nie dotykają wtedy prawdziwych ustawień.</summary>
-    public static readonly string Dir = Environment.GetEnvironmentVariable("WYSPA_DIR") is { Length: > 0 } custom
+    /// <summary>Katalog danych. Zmienna FEATHERDECK_DIR pozwala go przenieść – testy nie dotykają wtedy prawdziwych ustawień.</summary>
+    public static readonly string Dir = Environment.GetEnvironmentVariable("FEATHERDECK_DIR") is { Length: > 0 } custom
         ? custom
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Featherdeck");
     public static string SettingsPath => Path.Combine(Dir, "settings.json");
@@ -36,10 +36,10 @@ public static class Store
     }
     public static string BackupPath => Path.Combine(Dir, "backup.json");
     public static string WallpaperDir => Path.Combine(Dir, "tapety");
-    public static string LogPath => Path.Combine(Dir, "wyspa.log");
+    public static string LogPath => Path.Combine(Dir, "ustawienia.log");
 
     /// <summary>Dopisek do nazw globalnych (okno-gospodarz, muteksy), żeby kopia testowa nie kolidowała z działającą wyspą.</summary>
-    public static readonly string Suffix = Environment.GetEnvironmentVariable("WYSPA_DIR") is { Length: > 0 } ? ".Test" : "";
+    public static readonly string Suffix = Environment.GetEnvironmentVariable("FEATHERDECK_DIR") is { Length: > 0 } ? ".Test" : "";
     public static readonly string HostTitle = "Featherdeck.Host" + Suffix;
     public const string SettingsTitle = "Featherdeck – ustawienia";
     /// <summary>Tytuł okna ustawień w obu językach (po nim drugie uruchomienie znajduje już otwarte okno).</summary>
@@ -47,9 +47,9 @@ public static class Store
     public const string MsgReload = "Featherdeck.Reload";
     public const string MsgCommand = "Featherdeck.Command";
     public const int CmdQuit = 1, CmdExpand = 2, CmdCollapse = 3, CmdToggleVisible = 4, CmdShot = 5, CmdNextTab = 6, CmdPrevTab = 7;
-    /// <summary>Skróty czatu i panelu: zwolnij na czas nagrywania, przywróć, podaj zajęte (wyspa-rs/src/access.rs).</summary>
+    /// <summary>Skróty czatu i panelu: zwolnij na czas nagrywania, przywróć, podaj zajęte (featherdeck-rs/src/access.rs).</summary>
     public const int CmdHotkeysOff = 8, CmdHotkeysOn = 9, CmdHotkeysStatus = 10;
-    /// <summary>Polecenia dostępne jako „Wyspa.exe --cmd nazwa" (np. pod skrót klawiszowy).</summary>
+    /// <summary>Polecenia dostępne jako „Featherdeck.exe --cmd nazwa" (np. pod skrót klawiszowy).</summary>
     public static int CommandId(string name)
     {
         name = name.ToLowerInvariant();
@@ -91,6 +91,7 @@ public static class Store
     /// <summary>Pilnuje sensownych zakresów (plik można edytować ręcznie).</summary>
     public static void Normalize(AppSettings s)
     {
+        if (s.Language is not ("pl" or "en")) s.Language = "auto";
         s.Widgets.FocusMinutes = Math.Clamp(s.Widgets.FocusMinutes, 1, 180);
         s.Widgets.BreakMinutes = Math.Clamp(s.Widgets.BreakMinutes, 1, 60);
         if (s.Widgets.Side != "left") s.Widgets.Side = "right";
@@ -105,6 +106,7 @@ public static class Store
         if (s.AnimationSpeed is not ("slow" or "fast")) s.AnimationSpeed = "normal";
         if (s.AnimationEntrance is not ("slide" or "fade")) s.AnimationEntrance = "grow";
         if (s.SongProgress is not ("bars" or "dots" or "glow" or "line")) s.SongProgress = "wave";
+        if (s.PlayShape is not ("circle" or "square" or "clover")) s.PlayShape = "flower";
         var l = s.Layout;
         if (l.Taskbar is not ("dock" or "top")) l.Taskbar = "windows";
         if (l.DockSide is not ("left" or "right")) l.DockSide = "bottom";
@@ -113,6 +115,9 @@ public static class Store
         if (l.Desktops is not ("numbers" or "none")) l.Desktops = "dots";
         if (l.RunningMark is not ("dot" or "highlight")) l.RunningMark = "line";
         if (l.TopCorners is not ("left" or "right" or "none")) l.TopCorners = "both";
+        if (l.IslandRest is not ("hide" or "show")) l.IslandRest = "line";
+        if (l.LeftRest is not ("line" or "show")) l.LeftRest = "hide";
+        if (l.RightRest is not ("line" or "show")) l.RightRest = "hide";
         if (l.DockAlign is not ("start" or "end")) l.DockAlign = "middle";
         l.IconSpacing = Math.Clamp(l.IconSpacing, 0, 24);
         l.BarOpacity = Math.Clamp(l.BarOpacity, 0, 100);
@@ -131,6 +136,7 @@ public static class Store
         s.Palette.LogoCard = Hex(s.Palette.LogoCard);
         s.Palette.BackgroundLight = Math.Clamp(s.Palette.BackgroundLight, -100, 100);
         s.Palette.BackgroundTint = Math.Clamp(s.Palette.BackgroundTint, -100, 100);
+        s.Chat.Agents = ChatAgents.Normalize(s.Chat.Agents);
         s.Panels.Delay = Math.Clamp(s.Panels.Delay, 0, 2000);
         foreach (var (p, key) in new[] { (s.Panels.Right, "Win+Alt+N"), (s.Panels.Left, "Win+Alt+A") })
             if (p.Key != "") p.Key = Hotkey.Parse(p.Key ?? key)?.ToString() ?? key;
@@ -184,7 +190,11 @@ public static class Store
             catch (JsonException ex)
             {
                 string[] keys = (ex.Path ?? "").Split('.')[1..]; // „$.Palette.Card"
-                var parent = keys.SkipLast(1).Aggregate(root, (n, k) => (n as JsonObject)?[k]);
+                // „$.Chat.Agents[1].Name" przechodzi przez listę.
+                static JsonNode? Step(JsonNode? n, string key) => key.Split('[', ']') is [var name, var i, ..]
+                    ? int.TryParse(i, out int k) && (n as JsonObject)?[name] is JsonArray a && k < a.Count ? a[k] : null
+                    : (n as JsonObject)?[key];
+                var parent = keys.SkipLast(1).Aggregate(root, Step);
                 if (keys.Length == 0 || parent is not JsonObject o) throw;
                 // „$.Hide.Apps[1]": z listy wypada sam zły wpis.
                 string[] item = keys[^1].Split('[', ']');
@@ -197,6 +207,11 @@ public static class Store
 
     static void DropNulls(JsonNode? node)
     {
+        if (node is JsonArray list)
+        {
+            foreach (var item in list.ToList()) if (item is null) list.Remove(item); else DropNulls(item);
+            return;
+        }
         if (node is not JsonObject o) return;
         foreach (var (key, value) in o.ToList())
         {
@@ -218,8 +233,9 @@ public static class Store
     }
 
     /// <summary>Wyspa w Ruście.</summary>
-    // shortcut: ścieżka do kompilacji z repo (dist\..\wyspa-rs\target\release); przy instalatorze trzymać featherdeck.exe obok Featherdeck.exe.
-    public static string IslandExe => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\wyspa-rs\target\release\featherdeck.exe"));
+    // W gotowej paczce leży w podfolderze, bo obok nie może: Windows nie odróżnia featherdeck.exe od Featherdeck.exe. Inaczej kompilacja z repo.
+    public static string IslandExe => new[] { @"island\featherdeck.exe", @"..\featherdeck-rs\target\release\featherdeck.exe" }
+        .Select(p => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, p))).OrderByDescending(File.Exists).First();
 
     /// <summary>Okno-gospodarz procesu wyspy albo 0, gdy wyspa nie działa.</summary>
     public static nint FindHost() => Native.FindWindow(null, HostTitle);

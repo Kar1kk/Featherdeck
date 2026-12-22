@@ -2,7 +2,7 @@ using System.Windows.Input;
 
 namespace Wyspa.Core;
 
-/// <summary>Skrót klawiszowy panelu albo czatu zapisany jak „Win+Alt+N”. Zasady i nazwy klawiszy te same co w wyspa-rs/src/access.rs.</summary>
+/// <summary>Skrót klawiszowy panelu albo czatu zapisany jak „Win+Alt+N”. Zasady i nazwy klawiszy te same co w featherdeck-rs/src/access.rs.</summary>
 internal readonly record struct Hotkey(ModifierKeys Mods, uint Key)
 {
     // Klawisze poza literami, cyframi, F1–F24 i Num0–Num9.
@@ -51,12 +51,12 @@ internal readonly record struct Hotkey(ModifierKeys Mods, uint Key)
         get
         {
             uint vk = Key;
-            if (!Keys.ContainsValue(vk)) return "This key can't be used in a shortcut.";
+            if (!Keys.ContainsValue(vk)) return Loc.T("This key can't be used in a shortcut.");
             bool alone = vk is 0x13 or 0x91 or >= 0x7C and <= 0x87; // Pause, ScrollLock, F13–F24
-            if (!alone && (Mods & ~ModifierKeys.Shift) == 0) return "Hold Win, Ctrl or Alt as well.";
+            if (!alone && (Mods & ~ModifierKeys.Shift) == 0) return Loc.T("Hold Win, Ctrl or Alt as well.");
             bool types = vk is 0x20 or >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0xBA and <= 0xDE;
             if (types && Mods.HasFlag(ModifierKeys.Control | ModifierKeys.Alt) && !Mods.HasFlag(ModifierKeys.Windows))
-                return "Ctrl+Alt is the same as AltGr, which types letters like ą. Pick another one.";
+                return Loc.T("Ctrl+Alt is the same as AltGr, which types letters like ą. Pick another one.");
             return null;
         }
     }

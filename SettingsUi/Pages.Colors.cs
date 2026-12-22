@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Kolory: paleta, gotowe zestawy, role i logo. Teksty po angielsku.</summary>
+/// <summary>Kolory: paleta, gotowe zestawy, role i logo.</summary>
 internal sealed partial class SettingsWindow
 {
     static readonly (string Name, string Hex)[] Presets =
@@ -92,7 +92,7 @@ internal sealed partial class SettingsWindow
         {
             Changed();
             Rebuild();
-            Dispatcher.BeginInvoke(() => _shown.Entries().FirstOrDefault(e => e.Title == tile)?.Element.Focus(), DispatcherPriority.Input);
+            Dispatcher.BeginInvoke(() => _shown.Entries().FirstOrDefault(e => e.Title == Loc.T(tile))?.Element.Focus(), DispatcherPriority.Input);
         }
         void Pick(Color color)
         {
@@ -104,8 +104,8 @@ internal sealed partial class SettingsWindow
         }
         RadioButton Swatch(string name, Color color, bool on)
         {
-            var b = new RadioButton { GroupName = "color", Background = Ui.Brush(color), IsChecked = on, ToolTip = name };
-            System.Windows.Automation.AutomationProperties.SetName(b, name);
+            var b = new RadioButton { GroupName = "color", Background = Ui.Brush(color), IsChecked = on, ToolTip = Loc.T(name) };
+            System.Windows.Automation.AutomationProperties.SetName(b, Loc.T(name));
             b.SetResourceReference(StyleProperty, "M3.Swatch");
             b.Checked += (_, _) => Pick(color);
             swatches.Add(b);
@@ -206,9 +206,9 @@ internal sealed partial class SettingsWindow
             void ShowRole()
             {
                 bool own = get() != "";
-                button.Set(own ? Ui.Col(get()) : M3.Role(role), own ? null : "Automatic");
+                button.Set(own ? Ui.Col(get()) : M3.Role(role), own ? null : Loc.T("Automatic"));
                 auto.Visibility = own ? Visibility.Visible : Visibility.Collapsed;
-                System.Windows.Automation.AutomationProperties.SetName(button, title);
+                System.Windows.Automation.AutomationProperties.SetName(button, Loc.T(title));
             }
             // Wiersza z własnym kolorem nie odświeżamy: zamknęłoby to otwarty próbnik.
             _showRoles += () => { if (get() == "") ShowRole(); };
@@ -300,8 +300,8 @@ internal sealed partial class SettingsWindow
             stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
             stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
             var tile = new RadioButton { GroupName = "source", Content = stack, Margin = new Thickness(5, 0, 5, 0) };
-            System.Windows.Automation.AutomationProperties.SetName(tile, name);
-            System.Windows.Automation.AutomationProperties.SetHelpText(tile, desc);
+            System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(name));
+            System.Windows.Automation.AutomationProperties.SetHelpText(tile, Loc.T(desc));
             tile.SetResourceReference(StyleProperty, "M3.Tile");
             tile.Checked += (_, _) => pick(id);
             tiles[id] = tile;
@@ -355,7 +355,7 @@ internal sealed partial class SettingsWindow
             stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
             stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
             var tile = new RadioButton { GroupName = "style", Content = stack, IsChecked = c.Variant == id, Margin = new Thickness(5, 0, 5, 0) };
-            System.Windows.Automation.AutomationProperties.SetName(tile, name);
+            System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(name));
             tile.SetResourceReference(StyleProperty, "M3.Tile");
             tile.Checked += (_, _) => { c.Variant = id; changed(); };
             grid.Children.Add(tile);
@@ -385,7 +385,7 @@ internal sealed partial class SettingsWindow
             stack.Children.Add(new Border { Height = 56, CornerRadius = new CornerRadius(14), Background = Ui.Brush(s.Background), Child = Shape(s.Card, 104, 32, inside), Margin = new Thickness(0, 0, 0, 12) });
             stack.Children.Add(Fl.Text(s.Name, 14, FontWeights.SemiBold));
             var tile = new RadioButton { GroupName = "set", Content = stack, IsChecked = isSet(i), Margin = new Thickness(5) };
-            System.Windows.Automation.AutomationProperties.SetName(tile, s.Name);
+            System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(s.Name));
             tile.SetResourceReference(StyleProperty, "M3.Tile");
             tile.Checked += (_, _) => pick(index);
             tiles.Add(tile);
@@ -443,7 +443,7 @@ internal sealed partial class SettingsWindow
             }
             return row;
         }
-        var media = Chip("♫  Now playing", "M3.card", "M3.onCard");
+        var media = Chip("♫  " + Loc.T("Now playing"), "M3.card", "M3.onCard");
         var song = media.Child;
         media.Child = null;
         media.Child = Row(7, song, Ring(Bar("M3.tertiaryCard", 14), 3, "tertiary"));
@@ -461,13 +461,13 @@ internal sealed partial class SettingsWindow
         ((FrameworkElement)progress.Children[1]).HorizontalAlignment = HorizontalAlignment.Left;
         var clock = Chip(DateTime.Now.ToString("HH:mm"), "M3.clockBack", "M3.clock", bold: true);
         ((TextBlock)clock.Child).FontSize = 20;
-        clock.ToolTip = "Desktop clock";
+        clock.ToolTip = Loc.T("Desktop clock");
         // Miniatura okna z obrysem jak w Alt+Tab.
         var window = new Border { Width = 40, Height = 28, CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(3) };
         window.SetResourceReference(Border.BorderBrushProperty, "M3.windowsAccent");
         window.SetResourceReference(Border.BackgroundProperty, "M3.surfaceContainerHighest");
         var outline = Ring(window, 7, "windowsAccent");
-        var controls = Row(16, Ring(new Logo(28), 7, "logoBackground", "logoCard"), Ring(Chip("Selected", "M3.card", "M3.onCard"), 15, "card"), progress,
+        var controls = Row(16, Ring(new Logo(28), 7, "logoBackground", "logoCard"), Ring(Chip(Loc.T("Selected"), "M3.card", "M3.onCard"), 15, "card"), progress,
             new ToggleSwitch(true) { IsHitTestVisible = false, Focusable = false }, Ring(clock, 15, "clock"), outline);
         controls.Margin = new Thickness(0, 8, 0, 0);
 

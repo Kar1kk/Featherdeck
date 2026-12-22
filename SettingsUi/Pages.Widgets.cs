@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Widżety na pulpicie, pogoda i minutnik. Teksty po angielsku.</summary>
+/// <summary>Widżety na pulpicie, pogoda i minutnik.</summary>
 internal sealed partial class SettingsWindow
 {
     Page WidgetsPage()
@@ -24,7 +24,7 @@ internal sealed partial class SettingsWindow
             preview.InvalidateMeasure(); // inny monitor ma inne proporcje
             preview.InvalidateVisual();
             var lost = preview.Lost();
-            missing.Text = !w.Desktop || lost.Count == 0 ? "" : "No room on this screen for: " + string.Join(", ", lost) + ". A smaller size may help.";
+            missing.Text = !w.Desktop || lost.Count == 0 ? "" : Loc.F("No room on this screen for: {0}. A smaller size may help.", string.Join(", ", lost.Select(Loc.T)));
             missing.Visibility = missing.Text == "" ? Visibility.Collapsed : Visibility.Visible;
             foreach (var r in rows) (r.IsEnabled, r.Opacity) = (w.Desktop, w.Desktop ? 1 : 0.38);
         }
@@ -101,7 +101,7 @@ internal sealed partial class SettingsWindow
             stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
             if (desc != "") stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
             var tile = new RadioButton { GroupName = group, Content = stack, IsChecked = current == id, Margin = new Thickness(5, 0, 5, 0) };
-            System.Windows.Automation.AutomationProperties.SetName(tile, name);
+            System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(name));
             tile.SetResourceReference(StyleProperty, "M3.Tile");
             tile.Checked += (_, _) => set(id);
             grid.Children.Add(tile);
@@ -129,7 +129,7 @@ internal sealed partial class SettingsWindow
         card.SetResourceReference(Border.BackgroundProperty, "M3.card");
         string ink = opacity == 0 ? "M3.clock" : "M3.onCard";
         var big = new TextBlock { Text = "6°", FontSize = 22, FontWeight = FontWeights.Bold };
-        var small = new TextBlock { Text = "rain", FontSize = 12, Margin = new Thickness(8, 5, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var small = new TextBlock { Text = Loc.T("rain"), FontSize = 12, Margin = new Thickness(8, 5, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var t in new[] { big, small }) t.SetResourceReference(TextBlock.ForegroundProperty, ink);
         var text = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
         text.Children.Add(big);
@@ -205,7 +205,7 @@ internal sealed partial class SettingsWindow
             try
             {
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-                string url = "https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&format=json&name=" + Uri.EscapeDataString(text);
+                string url = "https://geocoding-api.open-meteo.com/v1/search?count=6&language=" + Loc.Current + "&format=json&name=" + Uri.EscapeDataString(text);
                 using var doc = JsonDocument.Parse(await http.GetStringAsync(url));
                 matches.Clear();
                 results.Items.Clear();
@@ -221,13 +221,13 @@ internal sealed partial class SettingsWindow
                     }
                 }
                 results.IsEnabled = matches.Count > 0;
-                if (matches.Count == 0) results.Items.Add("No match");
+                if (matches.Count == 0) results.Items.Add(Loc.T("No match"));
                 results.SelectedIndex = -1;
                 results.IsDropDownOpen = matches.Count > 0;
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Could not search for the place: " + ex.Message, "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(Loc.F("Could not search for the place: {0}", ex.Message), "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             finally { search.IsEnabled = true; }
         }
@@ -248,14 +248,14 @@ internal sealed partial class SettingsWindow
         searchRow.Children.Add(query);
         searchRow.Children.Add(search);
         string current = w.WeatherLat != 0 || w.WeatherLon != 0
-            ? string.Format(CultureInfo.InvariantCulture, "Now: {0} ({1:0.##}°, {2:0.##}°).", w.WeatherCity, w.WeatherLat, w.WeatherLon)
-            : "No place chosen yet.";
-        p.Row("Place", current + " Data from open-meteo.com; only the coordinates are sent.", searchRow);
+            ? string.Format(CultureInfo.InvariantCulture, Loc.T("Now: {0} ({1:0.##}°, {2:0.##}°)."), w.WeatherCity, w.WeatherLat, w.WeatherLon)
+            : Loc.T("No place chosen yet.");
+        p.Row("Place", Loc.F("{0} Data from open-meteo.com; only the coordinates are sent.", current), searchRow);
         p.Row("Search results", "Pick the right place from the list.", results);
     }
 }
 
-/// <summary>Miejsca widżetów na ekranie: to samo co `layout` w wyspa-rs/src/widgets/layout.rs, więc zmieniaj oba naraz.</summary>
+/// <summary>Miejsca widżetów na ekranie: to samo co `layout` w featherdeck-rs/src/widgets/layout.rs, więc zmieniaj oba naraz.</summary>
 internal static class DeskLayout
 {
     public const double W = 440, G = 12, StatW = 132, StatH = 120, TodoTop = 56, TodoRow = 30;
@@ -327,7 +327,7 @@ internal sealed class DeskPreview : FrameworkElement
     {
         _w = w;
         HorizontalAlignment = HorizontalAlignment.Center;
-        System.Windows.Automation.AutomationProperties.SetName(this, "Preview of the wallpaper");
+        System.Windows.Automation.AutomationProperties.SetName(this, Loc.T("Preview of the wallpaper"));
     }
 
     /// <summary>Ekran, jego skala i odstęp od krawędzi w pikselach; wysokość kolumny w jednostkach układu.</summary>

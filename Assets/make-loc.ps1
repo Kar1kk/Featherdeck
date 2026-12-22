@@ -37,7 +37,7 @@ function Get-Literals([string]$line) {
 }
 
 if ($Extract) {
-    $skipFiles = 'Native.cs', 'Loc.En.cs', 'GlobalUsings.cs'
+    $skipFiles = 'Native.cs', 'Loc.En.cs', 'Loc.Pl.cs', 'GlobalUsings.cs'
     $found = New-Object System.Collections.Generic.List[string]
     $seen = New-Object System.Collections.Generic.HashSet[string]
     Get-ChildItem $root -Recurse -Filter *.cs | Where-Object { $_.FullName -notmatch '\\(obj|bin|dist)\\' -and $skipFiles -notcontains $_.Name } | Sort-Object FullName | ForEach-Object {

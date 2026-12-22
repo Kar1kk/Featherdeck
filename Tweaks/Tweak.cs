@@ -61,7 +61,7 @@ internal sealed class Tweak
     }
 }
 
-/// <summary>Kopia oryginalnych wartości (%AppData%\Wyspa\backup.json): identyfikator poprawki → wartość sprzed zmian.</summary>
+/// <summary>Kopia oryginalnych wartości (%AppData%\Featherdeck\backup.json): identyfikator poprawki → wartość sprzed zmian.</summary>
 internal static class Backup
 {
     static readonly object Gate = new();

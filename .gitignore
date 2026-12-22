@@ -4,5 +4,6 @@ dist/
 .vs/
 *.user
 *.log
-wyspa-rs/target/
+featherdeck-rs/target/
 Assets/preview.png
+__pycache__/

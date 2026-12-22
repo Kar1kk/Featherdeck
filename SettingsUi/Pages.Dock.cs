@@ -7,12 +7,12 @@ using System.Windows.Threading;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Pasek zadań: dok, górny pasek i zasobnik. Teksty po angielsku.</summary>
+/// <summary>Pasek zadań: dok, górny pasek i zasobnik.</summary>
 internal sealed partial class SettingsWindow
 {
     Page TaskbarModePage()
     {
-        var p = new Page("Dock & tray", "Where your apps and tray icons live, and when the island shows.");
+        var p = new Page("Dock & tray", "Where your apps and tray icons live. When the top hides is on the Island page.");
         var l = S.Layout;
         var stages = new List<(Border Stage, Func<FrameworkElement> Draw)>();
         var rows = new List<(FrameworkElement Control, Func<bool> Works)>(); // bez skutku, gdy ich róg jest wyłączony
@@ -57,8 +57,8 @@ internal sealed partial class SettingsWindow
                 stack.Children.Add(Fl.Text(name, 14, FontWeights.SemiBold));
                 stack.Children.Add(Fl.Text(desc, 12, secondary: true, wrap: true));
                 var tile = new RadioButton { GroupName = group, Content = stack, IsChecked = get() == id, Margin = new Thickness(5, 0, 5, 0) };
-                System.Windows.Automation.AutomationProperties.SetName(tile, name);
-                System.Windows.Automation.AutomationProperties.SetHelpText(tile, desc);
+                System.Windows.Automation.AutomationProperties.SetName(tile, Loc.T(name));
+                System.Windows.Automation.AutomationProperties.SetHelpText(tile, Loc.T(desc));
                 tile.SetResourceReference(StyleProperty, "M3.Tile");
                 tile.Checked += (_, _) => { set(id); Edited(); };
                 grid.Children.Add(tile);
@@ -70,13 +70,6 @@ internal sealed partial class SettingsWindow
             ("windows", "Windows taskbar", "Nothing changes, the island is an extra"),
             ("dock", "Dock", "Apps in a dock, the top corners are optional"),
             ("top", "Top bar", "Everything on top, the bottom stays empty")));
-
-        p.Section("Top of the screen");
-        p.Add(Tiles("top-hide", () => l.HideTop ? "hide" : "show", v => l.HideTop = v == "hide", id => MiniScreen(l.Taskbar, l.DockSide, l.Shape, l.DockSize, null, id == "hide"),
-            ("hide", "Hidden until you need it", "Push the mouse against the middle of the top edge and it slides in"),
-            ("show", "Always visible", "The island stays on top of your windows")));
-        p.Section();
-        p.Note("This covers the island and the top corners. While hidden, they leave the whole screen to your windows, and files can't be dropped on the island. Shortcuts still work.");
 
         Part(true, () =>
         {
@@ -145,14 +138,13 @@ internal sealed partial class SettingsWindow
     }
 
     /// <summary>Miniatura ekranu z rozmieszczeniem pasków: tryb, krawędź doku, kształt i rozmiar jak w ustawieniach; `corners` puste = rogi z ustawień.</summary>
-    FrameworkElement MiniScreen(string mode, string side, string shape, string size, string? corners = null, bool? hideTop = null)
+    FrameworkElement MiniScreen(string mode, string side, string shape, string size, string? corners = null)
     {
         var l = S.Layout;
         var g = new Grid { Height = 104 };
         const HorizontalAlignment L = HorizontalAlignment.Left, C = HorizontalAlignment.Center, R = HorizontalAlignment.Right;
         const VerticalAlignment T = VerticalAlignment.Top, M = VerticalAlignment.Center, B = VerticalAlignment.Bottom;
         bool attached = shape == "attached", islands = shape == "islands";
-        double top = hideTop ?? l.HideTop ? 0.35 : 1; // schowaną górę widać tylko przez chwilę
         double back = 0.3 + 0.7 * l.BarOpacity / 100; // miniatura nie ma ikon, więc zupełnie przezroczysty pasek by zniknął
         void Block(HorizontalAlignment h, VerticalAlignment v, double width, double height, string role, CornerRadius radius, Thickness margin, double opacity = 1)
         {
@@ -167,19 +159,19 @@ internal sealed partial class SettingsWindow
             if (groups.Length == 0) return;
             if (attached)
             {
-                Block(h, T, groups.Sum() + 7, 18, "M3.card", h == L ? new CornerRadius(12, 0, 6, 0) : new CornerRadius(0, 12, 0, 6), new Thickness(), back * top);
+                Block(h, T, groups.Sum() + 7, 18, "M3.card", h == L ? new CornerRadius(12, 0, 6, 0) : new CornerRadius(0, 12, 0, 6), new Thickness(), back);
                 return;
             }
             if (!islands) groups = new[] { groups.Sum() };
             double x = 7;
             foreach (double w in h == L ? groups : groups.Reverse())
             {
-                Block(h, T, w, 9, "M3.card", new CornerRadius(4.5), h == L ? new Thickness(x, 7, 0, 0) : new Thickness(0, 7, x, 0), back * top);
+                Block(h, T, w, 9, "M3.card", new CornerRadius(4.5), h == L ? new Thickness(x, 7, 0, 0) : new Thickness(0, 7, x, 0), back);
                 x += w + 3;
             }
         }
 
-        Block(C, T, 52, 9, "M3.brightSurface", new CornerRadius(4.5), new Thickness(7), top);
+        Block(C, T, 52, 9, "M3.brightSurface", new CornerRadius(4.5), new Thickness(7));
         if (mode == "windows") Block(HorizontalAlignment.Stretch, B, double.NaN, 13, "M3.outline", new CornerRadius(0), new Thickness());
         else
         {

@@ -6,7 +6,7 @@ namespace Wyspa.SettingsUi;
 /// </summary>
 internal static class SettingsApp
 {
-    /// <param name="page">Strona startowa („Wyspa.exe --settings --page widgets").</param>
+    /// <param name="page">Strona startowa („Featherdeck.exe --settings --page widgets").</param>
     /// <param name="shot">Diagnostyka: zapisz wygląd okna do tego pliku i zakończ („--shot plik.png").</param>
     /// <param name="search">Diagnostyka: tekst wpisany w wyszukiwarkę przed zrzutem; `open` otwiera pierwszy wynik.</param>
     /// <param name="size">Diagnostyka: rozmiar okna do zrzutu, np. „980x700”.</param>
@@ -26,7 +26,7 @@ internal static class SettingsApp
             return 0;
         }
 
-        Loc.Set("en");
+        Loc.Set(Store.LoadSettings().Language);
         // Paleta M3 wyspy jest zawsze ciemna, więc okno też.
         var app = new Application { ThemeMode = ThemeMode.Dark };
         M3.Install(app);
@@ -64,7 +64,7 @@ internal static class SettingsApp
                 delay.Start();
             };
         }
-        if (Environment.GetEnvironmentVariable("WYSPA_DIAG") == "1") DumpResourceKeys(app);
+        if (Environment.GetEnvironmentVariable("FEATHERDECK_DIAG") == "1") DumpResourceKeys(app);
         return app.Run(window);
     }
 

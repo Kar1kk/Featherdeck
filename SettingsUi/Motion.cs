@@ -2,7 +2,7 @@ using System.Windows.Media.Animation;
 
 namespace Wyspa.SettingsUi;
 
-/// <summary>Ruch w oknie ustawień: te same ustawienia i sprężyny co na wyspie (wyspa-rs/src/motion.rs), a wyłączone animacje Windows
+/// <summary>Ruch w oknie ustawień: te same ustawienia i sprężyny co na wyspie (featherdeck-rs/src/motion.rs), a wyłączone animacje Windows
 /// zostawiają samo przenikanie.</summary>
 internal static class Motion
 {
@@ -105,7 +105,7 @@ internal sealed class SpringEase : EasingFunctionBase
 /// <summary>Podgląd na kaflu wyboru, który rusza się raz po `Play`.</summary>
 internal interface IPreview { void Play(); }
 
-/// <summary>Pasek utworu na kaflu, tym samym wzorem co `Canvas::progress` w wyspa-rs/src/ui.rs.</summary>
+/// <summary>Pasek utworu na kaflu, tym samym wzorem co `Canvas::progress` w featherdeck-rs/src/ui.rs.</summary>
 internal sealed class ProgressPreview : FrameworkElement, IPreview
 {
     static readonly DependencyProperty TimeProperty = DependencyProperty.Register("Time", typeof(double), typeof(ProgressPreview),

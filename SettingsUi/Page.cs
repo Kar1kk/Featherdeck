@@ -58,8 +58,8 @@ internal sealed class Page
             : string.Join(" ", LogicalTreeHelper.GetChildren(at).OfType<DependencyObject>().Select(AllText));
     }
 
-    void Remember(string title, string? desc, FrameworkElement element, FrameworkElement? control = null)
-        => _entries.Add(new Entry(Loc.T(title), Loc.T(desc), _section, element, control, _show.ToArray()));
+    void Remember(string title, string? desc, FrameworkElement element, FrameworkElement? control = null, bool raw = false)
+        => _entries.Add(new Entry(raw ? title : Loc.T(title), Loc.T(desc), _section, element, control, _show.ToArray()));
 
     StackPanel Nest(Action build, Action show)
     {
@@ -134,7 +134,8 @@ internal sealed class Page
         Remember("", null, element, element);
     }
 
-    public Grid Row(string title, string? desc, FrameworkElement? control)
+    /// <param name="raw">Nazwa od użytkownika albo programu (agent, aplikacja): bez tłumaczenia.</param>
+    public Grid Row(string title, string? desc, FrameworkElement? control, bool raw = false)
     {
         if (_card == null) Section();
         if (_card!.Children.Count > 0) _card.Children.Add(Fl.Divider());
@@ -142,7 +143,9 @@ internal sealed class Page
         var grid = new Grid { Margin = new Thickness(20, 13, 20, 13), MinHeight = 34 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Texts(title, desc));
+        var texts = Texts(title, desc);
+        if (raw) ((TextBlock)texts.Children[0]).Text = title;
+        grid.Children.Add(texts);
         if (control != null)
         {
             control.VerticalAlignment = VerticalAlignment.Center;
@@ -151,7 +154,7 @@ internal sealed class Page
             grid.Children.Add(control);
         }
         _card.Children.Add(grid);
-        Remember(title, desc, grid, control);
+        Remember(title, desc, grid, control, raw);
         return grid;
     }
 

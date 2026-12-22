@@ -18,7 +18,7 @@ internal sealed partial class SettingsWindow
         EdgeRows(p, S.Panels.Right);
         p.Slider("Wait at the edge", "Longer means fewer accidental openings.", 0, 1000, 50, () => S.Panels.Delay, v => { S.Panels.Delay = v; Changed(); }, " ms");
         p.Note("Opened with the mouse, the panel closes when the cursor leaves it. It stays quiet in games, in full screen and while a mouse button is held.");
-        p.Section("Chat");
+        p.Section("Chat shortcut");
         ShortcutRow(p, S.Panels.Left, S.Panels.Right, "The right panel already uses it.", bit: 1, status);
         _panelStatus = () =>
         {
@@ -44,7 +44,7 @@ internal sealed partial class SettingsWindow
         Say("");
         bool warned = false;
         var remove = Fl.Btn("Remove", () => { });
-        var key = new HotkeyButton(a.Key, k => k.ToString() == other.Key ? clash : null, t => { warned = false; Say(t); });
+        var key = new HotkeyButton(a.Key, k => k.ToString() == other.Key ? Loc.T(clash) : null, t => { warned = false; Say(t); });
         void Set(string k)
         {
             a.Key = k;
@@ -66,7 +66,7 @@ internal sealed partial class SettingsWindow
             bool taken = busy is { } b && (b & bit) != 0;
             if (key.Recording || !taken && !warned) return;
             warned = taken;
-            Say(taken ? $"{a.Key} is used by another program, so it doesn't work here. Pick a different one." : "");
+            Say(taken ? Loc.F("{0} is used by another program, so it doesn't work here. Pick a different one.", a.Key) : "");
         });
     }
 
@@ -152,15 +152,15 @@ internal sealed class HotkeyButton : Button
         Show(text);
         Click += (_, _) => { if (Recording) Stop(""); else Start(); };
         _limit.Tick += (_, _) => Stop("");
-        LostKeyboardFocus += (_, _) => { if (Recording) Stop("Nothing recorded. If you pressed a shortcut, Windows or another program already uses it."); };
+        LostKeyboardFocus += (_, _) => { if (Recording) Stop(Loc.T("Nothing recorded. If you pressed a shortcut, Windows or another program already uses it.")); };
         Unloaded += (_, _) => { if (Recording) Stop(""); };
     }
 
     public void Show(string text)
     {
         _text = text;
-        Content = text == "" ? "None" : text;
-        System.Windows.Automation.AutomationProperties.SetName(this, "Shortcut: " + Content);
+        Content = text == "" ? Loc.T("None") : text;
+        System.Windows.Automation.AutomationProperties.SetName(this, Loc.F("Shortcut: {0}", Content));
     }
 
     void Start()
@@ -168,8 +168,8 @@ internal sealed class HotkeyButton : Button
         Recording = true;
         Store.AskIsland(Store.CmdHotkeysOff);
         Focus();
-        Content = "Press the keys…";
-        _say("Esc cancels.");
+        Content = Loc.T("Press the keys…");
+        _say(Loc.T("Esc cancels."));
         _limit.Start();
     }
 
@@ -211,14 +211,14 @@ internal sealed class HotkeyButton : Button
     {
         if (!Recording) { base.OnPreviewKeyUp(e); return; }
         e.Handled = true;
-        Content = Held() is var mods && mods != 0 ? Hotkey.ModText(mods) + "…" : "Press the keys…";
+        Content = Held() is var mods && mods != 0 ? Hotkey.ModText(mods) + "…" : Loc.T("Press the keys…");
     }
 
     void Take(Hotkey k, bool escape)
     {
         if (escape && k.Mods == 0) { Stop(""); return; }
         if ((k.Problem ?? _check(k)) is { } problem) { _say(problem); return; }
-        if (!k.IsFree()) { _say($"{k} is already used by Windows or another program. Try a different one."); return; }
+        if (!k.IsFree()) { _say(Loc.F("{0} is already used by Windows or another program. Try a different one.", k)); return; }
         _text = k.ToString();
         Stop("");
         Recorded?.Invoke(k);
