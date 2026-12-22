@@ -292,13 +292,6 @@ pub fn one_line(s: &str) -> String {
 
 // ------------------------------------------------------------------ półka
 
-/// Upuszczone na wyspę; lista jest potem zwalniana.
-pub fn dropped_files(drop: HDROP) -> Vec<String> {
-    let out = files_in(drop);
-    unsafe { DragFinish(drop) };
-    out
-}
-
 pub fn files_in(list: HDROP) -> Vec<String> {
     unsafe {
         let n = DragQueryFileW(list, u32::MAX, None);
@@ -324,8 +317,10 @@ pub fn drag_out(hwnd: HWND, path: &str) -> bool {
         let r = (|| -> Result<DROPEFFECT> {
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
             let data: windows::Win32::System::Com::IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+            crate::drop::OWN.set(true);
             SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)
         })();
+        crate::drop::OWN.set(false);
         match r {
             Ok(effect) => effect == DROPEFFECT_MOVE || !std::path::Path::new(path).exists(),
             Err(e) => {

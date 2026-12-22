@@ -11,6 +11,7 @@ mod claude;
 mod controls;
 mod desktops;
 mod dim;
+mod drop;
 mod fonts;
 mod games;
 mod http;
@@ -128,6 +129,14 @@ struct App {
     shown: bool,
     slide: motion::Value,
     away: Option<Instant>,
+    /// Ktoś przeciąga coś po ekranie, a wyspa jest schowana: pasek u góry czeka na plik.
+    drag: bool,
+    /// Przy „hide” pasek na plik albo jego zjazd za krawędź; bez tego odjeżdżałaby cała pigułka.
+    strip: bool,
+    /// Plik jest nad wyspą.
+    over: bool,
+    /// Otwarta przez plik: karta to sama półka.
+    bare: bool,
 }
 
 impl App {
@@ -167,17 +176,21 @@ impl App {
             shown: false,
             slide: motion::Value::at(0.0),
             away: None,
+            drag: false,
+            strip: false,
+            over: false,
+            bare: false,
         })
     }
 
     /// Schowana i nieruchoma: nic nie rysuje ani nie budzi procesu.
     fn tucked(&self) -> bool {
-        self.rest == Rest::Hide && !self.shown && self.slide.x >= TOP_TRAVEL
+        self.rest == Rest::Hide && !self.shown && !self.strip && self.slide.x >= TOP_TRAVEL
     }
 
     /// Sama kreska przy krawędzi.
     fn thin(&self) -> bool {
-        self.rest == Rest::Line && !self.shown
+        (self.rest == Rest::Line || self.strip) && !self.shown
     }
 
     fn rows(&self, p: Panel) -> usize {
@@ -190,7 +203,11 @@ impl App {
     }
 
     fn full_h(&self, p: Panel) -> f32 {
-        if p == Panel::Chat { self.chat_h } else { island::panel_h(self.rows(p)) }
+        match (p, self.rows(p)) {
+            (Panel::Chat, _) => self.chat_h,
+            (_, 0) if self.bare => 0.0, // wystarczy miejsce na upuszczenie
+            (_, n) => island::panel_h(n),
+        }
     }
 
     fn chat_open(&self) -> bool {
@@ -302,7 +319,7 @@ fn run() -> Result<()> {
         chat::reload();
         add_tray(hwnd);
         set_appbar(hwnd, true);
-        DragAcceptFiles(hwnd, true);
+        drop::start(hwnd);
         palette::refresh(hwnd);
         sound::start(hwnd);
         quick::end_preview();
@@ -427,24 +444,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     with_app(|a| a.tools.add_clip(t));
                     redraw();
                 }
-            }
-            WM_DROPFILES => {
-                let files = tools::dropped_files(HDROP(wp.0 as *mut _));
-                // Obraz upuszczony na otwarty czat idzie do wiadomości, wszystko inne na półkę.
-                let chat = with_app(|a| a.chat_open()) == Some(true);
-                let (images, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| chat && chat::image::is_image(f));
-                let shelf = images.is_empty();
-                if !shelf {
-                    chat::attach(images, hwnd);
-                }
-                if !files.is_empty() {
-                    with_app(|a| a.tools.add_files(files));
-                }
-                if shelf {
-                    set_open(true);
-                    open_panel(Panel::Shelf);
-                }
-                redraw();
             }
             WM_MOUSEWHEEL => {
                 let delta = (wp.0 >> 16) as i16 as f32 / 120.0;
@@ -588,6 +587,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 widgets::stop();
                 dim::stop(hwnd);
                 borders::reset();
+                drop::stop(hwnd);
                 PostQuitMessage(0);
             }
             _ => {
@@ -656,6 +656,7 @@ fn update_visibility() {
         (a.open, a.hover, a.pressed) = (false, None, None);
         a.island.canvas.motion.reset();
         (a.panel, a.typing) = (None, false);
+        (a.drag, a.strip, a.over, a.bare) = (false, false, false, false);
         (a.shown, a.slide) = (false, motion::Value::at(if a.rest == Rest::Hide { TOP_TRAVEL } else { 0.0 }));
     });
     bar::show_top(false); // zapowiedź mogła przyjść w trakcie gry; po niej góra wraca schowana, tak jak wyspa
@@ -693,10 +694,14 @@ fn show_top(shown: bool) {
             a.claude = claude::sessions();
         }
         a.away = None;
-        std::mem::replace(&mut a.shown, shown) != shown
-    });
-    if changed == Some(true) {
-        bar::show_top(shown);
+        let bare = a.bare && a.open;
+        if shown {
+            a.strip = false;
+        }
+        (std::mem::replace(&mut a.shown, shown) != shown).then_some(bare)
+    }).flatten();
+    if let Some(bare) = changed {
+        bar::show_top(shown && !bare); // do półki pod plikiem rogi są zbędne
         redraw();
     }
 }
@@ -716,6 +721,80 @@ fn preview(rest: [Rest; 3]) {
     if let Some(h) = hwnd {
         access::watch(h);
     }
+}
+
+/// Z zegara krawędzi: przeciągany plik wysuwa pasek, na który można najechać.
+fn check_drag() {
+    let down = button_down();
+    let image = down && dragging();
+    let (lost, changed) = with_app(|a| {
+        let lost = !down && std::mem::take(&mut a.over); // program źródłowy zniknął bez słowa
+        let drag = !a.hidden && down && (a.over || image);
+        if drag && !a.drag && a.rest == Rest::Hide && !a.shown {
+            if a.tucked() {
+                a.island.canvas.motion.reset();
+            }
+            a.strip = true;
+        }
+        (lost.then_some(a.hwnd), std::mem::replace(&mut a.drag, drag) != drag)
+    }).unwrap_or_default();
+    if let Some(hwnd) = lost {
+        unsafe { SetTimer(Some(hwnd), TIMER_LEAVE, LEAVE_DELAY, None) };
+    }
+    if changed || lost.is_some() {
+        redraw();
+    }
+}
+
+/// Plik wjechał na wyspę: zwinięta otwiera od razu półkę, a otwarta karta albo czat czeka tak, jak jest.
+fn files_over() {
+    let Some((hwnd, open)) = with_app(|a| {
+        a.over = true;
+        if !a.open {
+            (a.bare, a.panel, a.scroll) = (true, Some(Panel::Shelf), 0);
+            a.tools.prune_shelf();
+        }
+        (a.hwnd, a.open)
+    }) else { return };
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_LEAVE);
+        let _ = KillTimer(Some(hwnd), TIMER_HOVER);
+    }
+    if open { redraw() } else { unfold(true) }
+}
+
+/// Plik odjechał albo został upuszczony. Kartę zwinie zegar, o ile kursor nie jest nadal nad nią.
+fn files_left() {
+    if let Some(hwnd) = with_app(|a| {
+        a.over = false;
+        a.hwnd
+    }) {
+        unsafe { SetTimer(Some(hwnd), TIMER_LEAVE, LEAVE_DELAY, None) };
+        redraw();
+    }
+}
+
+fn files_dropped(files: Vec<String>) {
+    let Some((hwnd, chat, bare)) = with_app(|a| (a.hwnd, a.chat_open(), a.open && a.bare)) else { return };
+    // Obraz upuszczony na otwarty czat idzie do wiadomości, wszystko inne na półkę.
+    let (images, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| chat && chat::image::is_image(f));
+    let shelf = images.is_empty();
+    if !shelf {
+        chat::attach(images, hwnd);
+    }
+    if !files.is_empty() {
+        with_app(|a| {
+            a.tools.add_files(files);
+            if bare {
+                a.scroll = a.tools.shelf.len().saturating_sub(island::ROWS); // nowe są na końcu
+            }
+        });
+    }
+    if shelf && !bare {
+        set_open(true);
+        open_panel(Panel::Shelf);
+    }
+    redraw();
 }
 
 /// Kreska przepuszcza kliknięcia do okna pod spodem; wysuwa ją sama krawędź.
@@ -916,6 +995,13 @@ fn cursor() -> Option<POINT> {
     unsafe { GetCursorPos(&mut p) }.ok().map(|_| p)
 }
 
+fn dragging() -> bool {
+    #[cfg(test)]
+    return tests::DRAG.get();
+    #[cfg(not(test))]
+    drop::in_progress()
+}
+
 /// Przycisk myszy wciśnięty gdziekolwiek na ekranie.
 fn button_down() -> bool {
     #[cfg(test)]
@@ -939,6 +1025,15 @@ fn cursor_over_shape(hwnd: HWND) -> bool {
 
 /// Rozwija albo zwija wyspę. Stan i pola klikalne zmieniają się od razu, ruch jest tylko w rysowaniu.
 fn set_open(open: bool) {
+    let bare = with_app(|a| if open { std::mem::take(&mut a.bare) } else { a.bare && a.open }) == Some(true);
+    unfold(open);
+    if bare && !open && top_hides() {
+        with_app(|a| a.strip = a.rest == Rest::Hide);
+        show_top(false); // po odłożeniu pliku pigułka nie ma po co zostawać
+    }
+}
+
+fn unfold(open: bool) {
     if open {
         show_top(true); // także skrótem, gdy wyspa jest schowana
     }
@@ -980,7 +1075,10 @@ fn redraw() {
 
 unsafe fn paint(a: &mut App) -> Result<()> {
     unsafe {
-        let (gone, alpha) = side::slide(&mut a.slide, a.rest != Rest::Hide || a.shown, TOP_TRAVEL, TOP_GAP);
+        let (gone, alpha) = side::slide(&mut a.slide, a.rest != Rest::Hide || a.shown || a.drag, TOP_TRAVEL, TOP_GAP);
+        if a.slide.x >= TOP_TRAVEL && !a.drag {
+            a.strip = false;
+        }
         if a.tucked() {
             for t in [TIMER_CLOCK, TIMER_TICK, TIMER_LYRIC, TIMER_WAVE] {
                 let _ = KillTimer(Some(a.hwnd), t);
@@ -997,7 +1095,7 @@ unsafe fn paint(a: &mut App) -> Result<()> {
         // Następne budzenie na początku kolejnej minuty.
         let ms = (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30;
         let thin = a.thin();
-        click_through(a.hwnd, thin);
+        click_through(a.hwnd, thin && !a.drag);
         if thin {
             let _ = KillTimer(Some(a.hwnd), TIMER_CLOCK); // na kresce nie ma zegara
         } else {
@@ -1037,6 +1135,9 @@ unsafe fn paint(a: &mut App) -> Result<()> {
             media: &a.media,
             open: a.open,
             thin,
+            drag: a.drag,
+            over: a.over,
+            bare: a.bare,
             hover: a.hover,
             pressed: a.pressed,
             now,
@@ -1090,6 +1191,7 @@ fn open_panel(p: Panel) {
         give_keyboard_back();
     }
     with_app(|a| {
+        a.bare = false;
         a.panel = Some(p);
         a.scroll = 0;
         if p == Panel::Shelf {
@@ -1464,6 +1566,7 @@ pub mod tests {
         /// Udawany kursor: na pulpicie testu prawdziwego nie da się odczytać.
         pub static CURSOR: std::cell::Cell<Option<POINT>> = const { std::cell::Cell::new(None) };
         pub static BUTTON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub static DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// Niewidoczny pulpit dla testów okien: niczego nie zabiera użytkownikowi. Fokus jest wspólny, więc testy idą po kolei.
@@ -1704,17 +1807,7 @@ pub mod tests {
         let (photo, text) = (dir.join("a.BMP"), dir.join("b.txt"));
         std::fs::write(&photo, chat::image::tests::bmp(40, 20)).unwrap();
         std::fs::write(&text, "").unwrap();
-        // Lista plików taka, jaką daje Eksplorator: nagłówek DROPFILES i ścieżki zakończone zerem.
-        let drop = |files: &[&std::path::Path]| unsafe {
-            use windows::Win32::System::Memory::*;
-            let names: Vec<u16> = files.iter().flat_map(|f| f.to_str().unwrap().encode_utf16().chain([0])).chain([0]).collect();
-            let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size_of::<DROPFILES>() + names.len() * 2).unwrap();
-            let p = GlobalLock(mem) as *mut u8;
-            (p as *mut DROPFILES).write_unaligned(DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() });
-            std::ptr::copy_nonoverlapping(names.as_ptr().cast(), p.add(size_of::<DROPFILES>()), names.len() * 2);
-            let _ = GlobalUnlock(mem);
-            send(WM_DROPFILES, mem.0 as usize, 0);
-        };
+        let drop = |files: &[&std::path::Path]| files_dropped(files.iter().map(|f| f.to_str().unwrap().to_string()).collect());
         let state = || (with_app(|a| (a.open.then_some(a.panel).flatten(), a.tools.shelf.len())).unwrap(), chat::tests::draft_images());
 
         toggle_chat(true);
@@ -1747,6 +1840,108 @@ pub mod tests {
         drop(&[&photo]);
         assert_eq!(state(), ((Some(Panel::Shelf), 2), (1, 0)), "zwinięta: półka");
         std::fs::remove_dir_all(dir).unwrap();
+        APP.set(None);
+    }
+
+    /// Prawdziwy obiekt danych Eksploratora podany oknu tak, jak robi to OLE, przy schowanej górze i przy kresce.
+    #[test]
+    fn plik_nad_paskiem_otwiera_sama_polke() {
+        use windows::Win32::System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS};
+        let _one = unsafe { test_desktop() };
+        let _ = unsafe { OleInitialize(None) };
+        let (hwnd, _) = test_island();
+        motion::test::CLOCK.set(Some((Level::Off, None)));
+        let m = side::monitor(hwnd).rcMonitor;
+        let mid = (m.left + m.right) / 2;
+        let wait = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                access::poll(hwnd);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let leave = || unsafe { SendMessageW(hwnd, WM_TIMER, Some(WPARAM(TIMER_LEAVE)), None) };
+        let visible = || unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let through = || unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0;
+        let height = || with_app(|a| (a.island.shape.bottom - a.island.shape.top).round()).unwrap();
+        let shelf = || with_app(|a| (a.open && a.bare, a.tools.shelf.len())).unwrap();
+        let file = std::env::temp_dir().join(format!("featherdeck-plik-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let data = |path: &std::path::Path| -> IDataObject {
+            unsafe {
+                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).unwrap();
+                item.BindToHandler(None, &BHID_DataObject).unwrap()
+            }
+        };
+        let (target, at, keys) = (drop::target(hwnd), POINTL { x: mid, y: m.top }, MODIFIERKEYS_FLAGS(1));
+        let mut files = 0;
+        for rest in [Rest::Hide, Rest::Line] {
+            CURSOR.set(Some(POINT { x: mid, y: m.top + 500 }));
+            preview([rest, Rest::Hide, Rest::Hide]);
+            with_app(|a| a.away = Some(Instant::now()));
+            wait(600);
+            assert_eq!((visible(), through() || !visible()), (rest == Rest::Line, true), "spoczynek");
+            BUTTON.set(true);
+            wait(50);
+            assert_eq!(visible(), rest == Rest::Line, "samo wciśnięcie, np. zaznaczanie tekstu, nic nie zmienia");
+            DRAG.set(true);
+            wait(50);
+            assert!(visible() && !through() && height() == island::DROP_H, "pasek czeka na plik");
+            assert!(with_app(|a| a.shown) == Some(false));
+
+            // Odjechanie bez upuszczenia.
+            let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            unsafe { target.DragEnter(&data(&file), keys, at, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_COPY, "nigdy przeniesienie");
+            assert_eq!(shelf(), (true, files), "od razu sama półka");
+            unsafe { target.DragLeave().unwrap() };
+            leave();
+            wait(50);
+            assert!(!shelf().0 && height() == island::DROP_H, "przeciąganie trwa, pasek czeka dalej");
+
+            // Upuszczenie; karta zostaje pod kursorem, a potem wraca do spoczynku.
+            unsafe { target.DragEnter(&data(&file), keys, at, &mut effect).unwrap() };
+            CURSOR.set(Some(POINT { x: mid, y: m.top + 30 }));
+            (BUTTON.set(false), DRAG.set(false));
+            unsafe { target.Drop(&data(&file), keys, at, &mut effect).unwrap() };
+            files = 1; // ten sam plik drugi raz się nie powtarza
+            leave();
+            wait(600);
+            assert_eq!(shelf(), (true, 1), "odłożony, karta czeka pod kursorem");
+            CURSOR.set(Some(POINT { x: mid, y: m.top + 500 }));
+            leave();
+            wait(50);
+            assert_eq!((shelf().0, visible(), through() || !visible()), (false, rest == Rest::Line, true), "z powrotem spoczynek");
+            assert!(rest == Rest::Hide || height() == island::THIN_H);
+        }
+        // Zwykłe otwarcie po półce pokazuje całą kartę.
+        set_open(true);
+        assert!(!shelf().0 && height() > 200.0);
+        std::fs::remove_file(file).unwrap();
+        CURSOR.set(None);
+        APP.set(None);
+    }
+
+    /// Nazwa okna z miniaturą przeciąganego pliku nie jest opisana przez Microsoft, więc pilnuje jej prawdziwy pomocnik Windows.
+    #[test]
+    fn windows_pokazuje_miniature_w_znanym_oknie() {
+        use windows::Win32::System::{Com::*, Ole::*};
+        let _one = unsafe { test_desktop() };
+        let _ = unsafe { OleInitialize(None) };
+        let (hwnd, _) = test_island();
+        unsafe {
+            assert!(!drop::in_progress());
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(std::env::current_exe().unwrap().as_path()), None).unwrap();
+            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+            let source: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).unwrap();
+            let image = SHDRAGIMAGE { sizeDragImage: SIZE { cx: 32, cy: 32 }, ptOffset: POINT::default(), hbmpDragImage: CreateBitmap(32, 32, 1, 32, None), crColorKey: COLORREF(0) };
+            source.InitializeFromBitmap(&image, &data).unwrap();
+            let target: IDropTargetHelper = source.cast().unwrap();
+            target.DragEnter(hwnd, &data, &POINT { x: 50, y: 50 }, DROPEFFECT_COPY).unwrap();
+            target.Show(true).unwrap();
+            assert!(drop::in_progress());
+            target.DragLeave().unwrap();
+        }
         APP.set(None);
     }
 

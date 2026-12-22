@@ -263,6 +263,7 @@ pub fn poll(hwnd: HWND) {
     let m = side::monitor(hwnd).rcMonitor;
     let soft = (SOFT * unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0) as i32;
     bar::check_away(p);
+    crate::check_drag();
     crate::check_top(p);
     let at_top = crate::top_tucked() && at_top(p, m, soft) && (at_top(p, m, 1) || neighbour(m, None));
     let dock = bar::dock_zone();

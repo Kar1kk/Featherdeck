@@ -474,9 +474,12 @@ impl Canvas {
     }
 
     /// Kreska w miejscu schowanej wyspy: ciemna z jasnym środkiem, żeby było ją widać na każdym oknie.
-    pub fn line(&self, r: Rect, a: f32) -> Result<()> {
+    /// `drop`: ile brakuje jej do czarnego paska na przeciągany plik, w którym jasny zostaje tylko krótki uchwyt.
+    pub fn line(&self, r: Rect, a: f32, drop: f32) -> Result<()> {
         self.fill(r, (r.bottom - r.top) / 2.0, self.pal.surface, a)?;
-        let core = Rect { left: r.left + 1.5, top: r.top + 1.5, right: r.right - 1.5, bottom: r.bottom - 1.5 };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let (x, y) = (lerp(1.5, (w - 48.0) / 2.0, drop), lerp(1.5, (h - 4.0) / 2.0, drop).max((h - 5.0) / 2.0)); // w trakcie zwijania karty też cienka
+        let core = Rect { left: r.left + x, top: r.top + y, right: r.right - x, bottom: r.bottom - y };
         self.fill(core, (core.bottom - core.top) / 2.0, self.pal.bright, a)
     }
 

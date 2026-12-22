@@ -21,6 +21,10 @@ pub const PILL_H: f32 = 40.0;
 pub const THIN_W: f32 = 112.0; // kreska, do której wyspa kurczy się w spoczynku
 pub const THIN_H: f32 = 5.0;
 pub const THIN_TOP: f32 = 2.0; // odstęp kreski od krawędzi ekranu
+const DROP_W: f32 = 176.0; // pasek czekający na przeciągany plik
+pub const DROP_H: f32 = 16.0;
+const SHELF_W: f32 = 400.0; // sama półka, otwarta przez plik
+const ZONE_H: f32 = 56.0; // miejsce na upuszczenie nad listą
 const CHIP_IN: f32 = 4.0; // odstęp chipów od krawędzi pigułki
 const IN: f32 = 8.0; // odstęp karty od ramy; promienie są koncentryczne
 const CARD_W: f32 = 624.0;
@@ -101,6 +105,9 @@ pub struct Frame<'a> {
     pub media: &'a Media,
     pub open: bool, // karta zamiast pigułki
     pub thin: bool, // sama kreska przy krawędzi
+    pub drag: bool, // kreska jest paskiem, na który można najechać plikiem
+    pub over: bool, // plik jest nad wyspą
+    pub bare: bool, // karta to sama półka
     pub hover: Option<Button>,
     pub pressed: Option<Button>,
     pub now: i64, // UTC jako FILETIME, do pozycji utworu
@@ -129,6 +136,13 @@ pub struct Island {
     pub shape: Rect,
     /// Lista i jej wysokość na karcie, która przy wejściu „slide” i „fade” jeszcze widać nad pigułką: zwijana odchodzi z całą treścią.
     pub card: Option<(Option<Panel>, f32)>,
+}
+
+impl Frame<'_> {
+    /// Szerokość karty i jej wysokość bez listy.
+    fn card(&self) -> (f32, f32) {
+        if self.bare { (SHELF_W, IN + ZONE_H + IN) } else { (CARD_W, EXP_H) }
+    }
 }
 
 /// Tekst do zwiniętej pigułki: bieżąca linijka, a w przerwach (i bez tekstu) tytuł.
@@ -223,12 +237,17 @@ impl Scene<'_> {
 
         // Kreska: ta sama wyspa zwężona, spłaszczona i dosunięta do krawędzi; treść gaśnie w pierwszej połowie drogi.
         let k = mo.to("kreska", f.thin as u8 as f32, DEFAULT.room(0.0)).clamp(0.0, 1.0);
-        let (pill_w, lost, top) = (lerp(pill_w, THIN_W, k), (PILL_H - THIN_H) * k, SHADOW - (crate::TOP_GAP - THIN_TOP) * k);
+        let d = mo.to("cel", (f.thin && f.drag) as u8 as f32, DEFAULT.room(0.0)).clamp(0.0, 1.0);
+        let (pill_w, lost, top) = (lerp(pill_w, lerp(THIN_W, DROP_W, d), k), (PILL_H - lerp(THIN_H, DROP_H, d)) * k, SHADOW - (crate::TOP_GAP - THIN_TOP) * k);
+        if f.thin && f.drag {
+            // Prawie niewidoczne pole aż do krawędzi ekranu: plik dociśnięty do góry też trafia w pasek.
+            c.fill(rect((WIN_W - DROP_W) / 2.0 - 12.0, SHADOW - crate::TOP_GAP, DROP_W + 24.0, DROP_H + 8.0), 0.0, pal.surface, 0.02)?;
+        }
         let pill = |shape, a: f32| {
             if k < 0.5 {
                 self.pill(shape, &chips, &slots, label, timer.as_deref(), a * (1.0 - 2.0 * k))
             } else {
-                c.line(shape, a * (2.0 * k - 1.0))
+                c.line(shape, a * (2.0 * k - 1.0), d)
             }
         };
         if motion::entrance() != Entrance::Grow {
@@ -243,9 +262,10 @@ impl Scene<'_> {
         // Kształt idzie sprężyną przestrzenną, a treść przenika osobno: najpierw znika stara, potem wchodzi nowa.
         let t = mo.to("treść", f.open as u8 as f32, if f.open { FX_SLOW } else { FX });
         let s = if f.open && (t < 1.0 || f.panel == Some(Panel::Chat)) { SLOW } else { DEFAULT };
-        let e = mo.to("szerokość", f.open as u8 as f32 * CARD_W, s.size(BOUNCE_W)) / CARD_W;
-        let h = mo.to("wysokość", if f.open { EXP_H + f.panel_h } else { PILL_H }, s.size(BOUNCE_H)) - lost;
-        let w = lerp(pill_w, CARD_W, e);
+        let (card_w, base) = f.card();
+        let e = mo.to("szerokość", f.open as u8 as f32 * card_w, s.size(BOUNCE_W)) / card_w;
+        let h = mo.to("wysokość", if f.open { base + f.panel_h } else { PILL_H }, s.size(BOUNCE_H)) - lost;
+        let w = lerp(pill_w, card_w, e);
         let shape = rect((WIN_W - w) / 2.0, top, w, h);
         let rad = lerp(PILL_H / 2.0, EXP_R, ((h - PILL_H) / (EXP_H - PILL_H)).clamp(0.0, 1.0)).min(h / 2.0);
         c.sheet(shape, rad, pal.surface)?;
@@ -258,7 +278,7 @@ impl Scene<'_> {
         };
         // Rozwinięta i nieruchoma karta mieści się w swoim kształcie; przycinanie to druga bitmapa wielkości okna.
         // W Reduced wysokość jest od razu docelowa, a gasnący wyższy panel wystawałby poza róg.
-        if motion::level() != Level::Reduced && t >= 1.0 && w == CARD_W && h == EXP_H + f.panel_h { content()? } else { c.mask(shape, rad, content)? }
+        if motion::level() != Level::Reduced && t >= 1.0 && w == card_w && h == base + f.panel_h { content()? } else { c.mask(shape, rad, content)? }
         Ok((shape, false))
     }
 
@@ -266,7 +286,8 @@ impl Scene<'_> {
     fn card_over(&self, small: Rect, pill: impl FnOnce() -> Result<()>) -> Result<(Rect, bool)> {
         let (c, f, mo, on) = (self.c, self.f, &self.c.motion, self.f.open as u8 as f32);
         let slides = motion::entrance() == Entrance::Slide;
-        let room = BOUNCE_W / (EXP_H + f.panel_h); // `t` to ułamek drogi, a miejsce jest w punktach
+        let (card_w, base) = f.card();
+        let room = BOUNCE_W / (base + f.panel_h); // `t` to ułamek drogi, a miejsce jest w punktach
         let t = match (slides, f.open) {
             (true, true) => mo.to("wjazd", on, SLOW.room(room)),
             (true, false) => mo.to("wjazd", on, DEFAULT.room(0.0)),
@@ -279,13 +300,13 @@ impl Scene<'_> {
             return Ok((small, false));
         }
         let s = if f.panel == Some(Panel::Chat) { SLOW } else { DEFAULT };
-        let h = mo.to("karta", EXP_H + f.panel_h, s.size(BOUNCE_H));
-        let card = rect(SHADOW, SHADOW, CARD_W, h);
+        let h = mo.to("karta", base + f.panel_h, s.size(BOUNCE_H));
+        let card = rect((WIN_W - card_w) / 2.0, SHADOW, card_w, h);
         let (dy, a) = if slides { ((h + 2.0 * SHADOW) * (t - 1.0), 1.0) } else { (0.0, t) };
         c.moved(rect(0.0, 0.0, WIN_W, h + BOUNCE_H + 2.0 * SHADOW), 0.0, dy, a, || {
             c.sheet(card, EXP_R, c.pal.surface)?;
             let content = || self.expanded(card, 1.0);
-            if h == EXP_H + f.panel_h { content() } else { c.mask(card, EXP_R, content) }
+            if h == base + f.panel_h { content() } else { c.mask(card, EXP_R, content) }
         })?;
         Ok((if f.open { card } else { small }, true))
     }
@@ -382,6 +403,9 @@ impl Scene<'_> {
     /// `t`: ile przejścia z pigułki do karty już minęło.
     fn expanded(&self, shape: Rect, t: f32) -> Result<()> {
         let (c, f, mo, a) = (self.c, self.f, &self.c.motion, ((t - 0.3) / 0.7).max(0.0));
+        if f.bare {
+            return self.shelf(t, a);
+        }
         let (l, w) = (SHADOW + IN, CARD_W - 2.0 * IN);
         let top = rect(l, SHADOW + IN, w, TOP_H);
         c.fill(top, EXP_R - IN, c.pal.card, (t * 2.0).min(1.0))?; // przed treścią, żeby kolor pigułki nie mrugał
@@ -397,6 +421,24 @@ impl Scene<'_> {
             None => Ok(()),
         });
         if slide == 0.0 { list() } else { c.clip(area, list) } // wysuwana spod narzędzi, a nie po nich
+    }
+
+    /// Karta otwarta przez przeciągany plik: miejsce na upuszczenie i to, co już leży na półce.
+    fn shelf(&self, t: f32, a: f32) -> Result<()> {
+        let (c, f, pal) = (self.c, self.f, &self.c.pal);
+        let (l, w) = ((WIN_W - SHELF_W) / 2.0 + IN, SHELF_W - 2.0 * IN);
+        let zone = rect(l, SHADOW + IN, w, ZONE_H);
+        let k = c.motion.to("plik", f.over as u8 as f32, FX);
+        let (bg, fg) = (mix(pal.card, pal.bright, k), mix(pal.on_card, pal.on_bright, k));
+        c.fill(zone, EXP_R - IN, bg, (t * 2.0).min(1.0))?;
+        let label = if f.over { tr("Upuść tutaj", "Drop here") } else { tr("Półka", "Shelf") };
+        let x = zone.left + (w - 32.0 - c.width(label, STRONG)?) / 2.0;
+        c.glyph(icons::FOLDER, icon_fill(24.0), rect(x, zone.top, 24.0, ZONE_H), fg, a)?;
+        c.text(label, STRONG, Rect { left: x + 32.0, ..zone }, fg, a, LEFT)?;
+        if f.tools.shelf.is_empty() {
+            return Ok(());
+        }
+        self.panel(Panel::Shelf, rect(l, zone.bottom + IN, w, panel_h(f.tools.shelf.len()) - IN), a)
     }
 
     fn heat(&self, b: Button) -> (f32, f32) {
@@ -690,7 +732,7 @@ mod tests {
 
     fn frame<'a>(media: &'a Media, stats: &'a Stats, tools: &'a Tools) -> Frame<'a> {
         Frame {
-            clock: "19:42", media, open: true, thin: false, hover: None, pressed: None, now: 0, line: Some(3), date: crate::lang::tr("pon., 21 gru", "Mon, 21 Dec"), date_long: crate::lang::tr("poniedziałek, 21 grudnia", "Wednesday, 30 September"), stats, weather: None,
+            clock: "19:42", media, open: true, thin: false, drag: false, over: false, bare: false, hover: None, pressed: None, now: 0, line: Some(3), date: crate::lang::tr("pon., 21 gru", "Mon, 21 Dec"), date_long: crate::lang::tr("poniedziałek, 21 grudnia", "Wednesday, 30 September"), stats, weather: None,
             panel: None, panel_h: 0.0, chat_h: 520.0, typing: false, scroll: 0, tools,
             volume: Some((0.62, false)), dragged: false, claude: &[], wave: 1.0,
         }
@@ -1142,6 +1184,15 @@ mod tests {
         step(&mut p, Full, &thin, &[1500], "kreska");
         film.extend(step(&mut p, Full, &base(&media, true, None, &tools), &AT, "karta z kreski"));
         shot::sheet(&film, AT.len(), "64-ruch-kreska");
+        // Przeciągany plik: kreska rośnie w pasek, pasek otwiera pustą półkę, przybywa plik, a po odjechaniu wraca kreska.
+        let (none, two) = (Tools::default(), Tools { shelf: vec![r"C:\Zdjęcia\wakacje.jpg".into(), r"D:\Szkoła\notatki.pdf".into()], ..Default::default() });
+        let strip = Frame { drag: true, tools: &none, ..thin };
+        let wait = Frame { thin: false, open: true, bare: true, over: true, panel: Some(Panel::Shelf), ..strip };
+        let full = Frame { over: false, drag: false, tools: &two, panel_h: panel_h(two.shelf.len()), ..wait };
+        step(&mut p, Full, &thin, &[1500], "kreska");
+        let film: Vec<_> = [(strip, "pasek"), (wait, "plik nad paskiem"), (full, "upuszczony"), (Frame { bare: true, tools: &two, ..thin }, "odjechanie")]
+            .iter().flat_map(|(f, name)| step(&mut p, Full, f, &AT, name)).collect();
+        shot::sheet(&film, AT.len(), "65-ruch-plik");
         // Usunięty i nowy wiersz listy.
         let fewer = Tools { clips: tools.clips.iter().enumerate().filter(|c| c.0 != 1).map(|c| c.1.clone()).collect(), ..Default::default() };
         step(&mut p, Full, &base(&media, true, Some(Panel::Clipboard), &tools), &[1500], "lista");

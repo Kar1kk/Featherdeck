@@ -54,6 +54,9 @@ settings window.
 When you don't use it, the island shrinks to a thin line that lets clicks through, and the top corners hide, so they don't cover
 browser tabs. On the Island page you choose for each of them: thin line, hidden or always visible. After a start they show for three seconds.
 
+While you drag a file, a small bar waits at the top, even when the island is hidden. Move the file onto it and the shelf opens by
+itself, without the rest of the island.
+
 Featherdeck hides itself in games, in full-screen apps and in any app you add to the list.
 
 ## Requirements

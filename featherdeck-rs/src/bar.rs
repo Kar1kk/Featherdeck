@@ -629,7 +629,7 @@ impl Strip {
             self.canvas.motion.reset();
             self.area = RECT::default();
             let w = island::THIN_W / 2.0;
-            self.canvas.frame(w + 2.0 * SHADOW, island::THIN_H + 2.0 * SHADOW, scale, |c| c.line(rect(SHADOW, SHADOW, w, island::THIN_H), 1.0))?;
+            self.canvas.frame(w + 2.0 * SHADOW, island::THIN_H + 2.0 * SHADOW, scale, |c| c.line(rect(SHADOW, SHADOW, w, island::THIN_H), 1.0, 0.0))?;
             let x = if self.form.kind == Kind::Right { mon.right - px(GAP + w + SHADOW) } else { mon.left + px(GAP - SHADOW) };
             self.canvas.present_part(self.hwnd, POINT { x, y: mon.top }, RECT { left: 0, top: px(SHADOW - island::THIN_TOP), right: self.canvas.size().cx, bottom: self.canvas.size().cy }, 1.0)?;
             crate::click_through(self.hwnd, true);
