@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.log
+wyspa-rs/target/
+Assets/preview.png

@@ -1,0 +1,489 @@
+//! Pasek zadań Windows: tryb z ustawień, chowanie (z przywróceniem po awarii) i lista aplikacji
+//! (przypięte skróty + otwarte okna pogrupowane po pliku exe) dla doku lub górnego paska wyspy.
+
+use std::{collections::HashMap, path::PathBuf};
+use windows::{
+    Data::Json::JsonObject, Win32::Foundation::*, Win32::Graphics::Dwm::*, Win32::Storage::FileSystem::*, Win32::System::Com::*,
+    Win32::System::Threading::*, Win32::UI::Shell::*, Win32::UI::WindowsAndMessaging::*, core::*,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Pasek Windows zostaje, wyspa nic nie zmienia.
+    Windows,
+    /// Pasek ukryty: aplikacje w doku na dole, zasobnik w prawym górnym rogu.
+    Dock,
+    /// Pasek ukryty: aplikacje w lewym górnym rogu, zasobnik w prawym.
+    Top,
+}
+
+/// Krawędź ekranu, przy której stoi dok albo czeka schowany panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Floating,
+    /// Przyklejony do krawędzi ekranu.
+    Attached,
+    /// Każdy program w doku i każda grupa na górze na osobnym tle.
+    Islands,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
+    Small,
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Desktops {
+    Dots,
+    Numbers,
+    None,
+}
+
+/// Znak uruchomionej aplikacji.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    Line,
+    Dot,
+    Highlight,
+}
+
+/// Sekcja `Layout` z ustawień.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Options {
+    pub mode: Mode,
+    pub side: Side,
+    pub shape: Shape,
+    pub size: Size,
+    pub auto_hide: bool,
+    pub chat: bool,
+    pub desktops: Desktops,
+    pub tray: bool,
+    pub status: bool,
+    pub only_running: bool,
+    pub mark: Mark,
+}
+
+impl Options {
+    pub fn read() -> Self {
+        Self::parse(crate::settings().and_then(|o| o.GetNamedObject(h!("Layout")).ok()).as_ref())
+    }
+
+    /// Brak klucza, zła wartość albo zły typ = domyślna.
+    pub fn parse(o: Option<&JsonObject>) -> Self {
+        let text = |k: &HSTRING| o.and_then(|o| o.GetNamedString(k).ok()).unwrap_or_default().to_string();
+        let flag = |k: &HSTRING, or: bool| o.and_then(|o| o.GetNamedBoolean(k).ok()).unwrap_or(or);
+        Self {
+            mode: match text(h!("Taskbar")).as_str() { "dock" => Mode::Dock, "top" => Mode::Top, _ => Mode::Windows },
+            side: match text(h!("DockSide")).as_str() { "left" => Side::Left, "right" => Side::Right, _ => Side::Bottom },
+            shape: match text(h!("Shape")).as_str() { "attached" => Shape::Attached, "islands" => Shape::Islands, _ => Shape::Floating },
+            size: match text(h!("DockSize")).as_str() { "small" => Size::Small, "large" => Size::Large, _ => Size::Medium },
+            auto_hide: flag(h!("DockAutoHide"), false),
+            chat: flag(h!("ShowChat"), true),
+            desktops: match text(h!("Desktops")).as_str() { "numbers" => Desktops::Numbers, "none" => Desktops::None, _ => Desktops::Dots },
+            tray: flag(h!("ShowTray"), true),
+            status: flag(h!("ShowStatus"), true),
+            only_running: flag(h!("OnlyRunning"), false),
+            mark: match text(h!("RunningMark")).as_str() { "dot" => Mark::Dot, "highlight" => Mark::Highlight, _ => Mark::Line },
+        }
+    }
+}
+
+pub fn mode() -> Mode {
+    Options::read().mode
+}
+
+// ------------------------------------------------------------------ chowanie paska
+
+/// Znacznik ukrycia z dawnym stanem paska: jeśli wyspa padnie, następne uruchomienie przywróci pasek.
+fn mark() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Featherdeck\pasek-ukryty.txt"))
+}
+
+/// Okna paska na wszystkich monitorach (główny i dodatkowe), bez naszego zastępczego zasobnika.
+fn taskbars() -> Vec<HWND> {
+    let mut out = Vec::new();
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut after = None;
+        while let Ok(h) = unsafe { FindWindowExW(None, after, class, None) } {
+            if !crate::tray::is_ours(h) {
+                out.push(h);
+            }
+            after = Some(h);
+        }
+    }
+    out
+}
+
+fn appbar_state(set: Option<u32>) -> u32 {
+    let Some(&tray) = taskbars().first() else { return 0 };
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: tray, ..Default::default() };
+    unsafe {
+        match set {
+            Some(s) => {
+                d.lParam = LPARAM(s as isize);
+                SHAppBarMessage(ABM_SETSTATE, &mut d) as u32
+            }
+            None => SHAppBarMessage(ABM_GETSTATE, &mut d) as u32,
+        }
+    }
+}
+
+/// Autoukrywanie zwalnia miejsce na ekranie, a ukrycie okna nie pozwala paskowi wysunąć się przy krawędzi.
+pub fn hide() {
+    let Some(mark) = mark() else { return };
+    if !mark.exists() {
+        let _ = std::fs::write(&mark, appbar_state(None).to_string());
+    }
+    appbar_state(Some(ABS_AUTOHIDE));
+    for h in taskbars() {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+/// Przywraca pasek, jeśli wyspa go ukryła (także w poprzednim, przerwanym uruchomieniu).
+pub fn restore() {
+    let Some(mark) = mark() else { return };
+    let Ok(prev) = std::fs::read_to_string(&mark) else { return };
+    appbar_state(Some(prev.trim().parse().unwrap_or(ABS_ALWAYSONTOP)));
+    for h in taskbars() {
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOWNA);
+        }
+    }
+    let _ = std::fs::remove_file(mark);
+}
+
+// ------------------------------------------------------------------ aplikacje
+
+#[derive(Clone)]
+pub struct App {
+    /// Ścieżka exe małymi literami – po niej łączą się skrót i okna.
+    pub key: String,
+    pub link: Option<PathBuf>,
+    /// Okna w kolejności z-order (pierwsze = ostatnio używane).
+    pub windows: Vec<HWND>,
+    pub active: bool,
+}
+
+#[derive(Default)]
+pub struct Apps {
+    pub list: Vec<App>,
+    /// Kolejność nieprzypiętych w kolejności pojawienia się, żeby ikony nie skakały przy zmianie fokusu.
+    order: Vec<String>,
+    icons: HashMap<String, HICON>,
+    targets: HashMap<PathBuf, String>,
+}
+
+fn pinned_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
+}
+
+/// Cel skrótu (pusty dla skrótów do aplikacji ze Sklepu).
+fn link_target(link: &std::path::Path) -> String {
+    unsafe {
+        let Ok(sl) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return String::new() };
+        let Ok(pf) = sl.cast::<IPersistFile>() else { return String::new() };
+        if pf.Load(&HSTRING::from(link.as_os_str()), STGM_READ).is_err() {
+            return String::new();
+        }
+        let mut buf = [0u16; 260];
+        let _ = sl.GetPath(&mut buf, std::ptr::null_mut(), 0);
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&buf[..n]).to_lowercase()
+    }
+}
+
+/// Pełna ścieżka małymi literami; None dla procesów chronionych i zakończonych.
+pub fn exe_of(pid: u32) -> Option<String> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        ok.ok()?;
+        Some(String::from_utf16_lossy(&buf[..n as usize]).to_lowercase())
+    }
+}
+
+/// Exe w podfolderze katalogu launchera ze skrótu (Discord\Update.exe → Discord\app-1.0\Discord.exe).
+/// Poza katalogiem Windows, gdzie wspólny folder nic nie znaczy.
+fn launched_by(target: &str, exe: &str) -> bool {
+    if target == exe || target.ends_with(".lnk") || !target.ends_with(".exe") {
+        return false;
+    }
+    let windir = std::env::var("WINDIR").unwrap_or_default().to_lowercase();
+    let Some(dir) = std::path::Path::new(target).parent().map(|d| d.to_string_lossy().into_owned()) else { return false };
+    // Najwyżej jeden poziom niżej: gry Steama (steamapps\common\…) nie są oknami Steama.
+    let deeper = exe.strip_prefix(&format!("{dir}\\")).is_some_and(|rest| rest.matches('\\').count() <= 1);
+    deeper && !(!windir.is_empty() && dir.starts_with(&windir))
+}
+
+/// Okno, które Windows pokazałby na pasku zadań.
+unsafe fn is_task_window(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let owner = GetWindow(h, GW_OWNER).unwrap_or_default();
+        if ex & WS_EX_TOOLWINDOW.0 != 0 || (!owner.is_invalid() && ex & WS_EX_APPWINDOW.0 == 0) {
+            return false;
+        }
+        !is_cloaked(h)
+    }
+}
+
+/// Okno, którego Windows nie pokazuje, choć liczy się jako widoczne: zamknięte menu Start, inny pulpit wirtualny.
+pub fn is_cloaked(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4) };
+    cloaked != 0
+}
+
+/// Pierwsze z wierzchu niezminimalizowane okno z paska zadań.
+pub fn front() -> Option<HWND> {
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let hit = unsafe { is_task_window(h) && !IsIconic(h).as_bool() };
+        if hit {
+            unsafe { *(lp.0 as *mut Option<HWND>) = Some(h) };
+        }
+        (!hit).into()
+    }
+    let mut found = None;
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+    found
+}
+
+/// Exe okna; dla aplikacji ze Sklepu (ApplicationFrameHost) exe okna potomnego z treścią.
+pub unsafe fn window_exe(h: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let exe = exe_of(pid)?;
+        if !exe.ends_with("applicationframehost.exe") {
+            return Some(exe);
+        }
+        let mut found = (pid, None::<String>);
+        unsafe extern "system" fn child(c: HWND, lp: LPARAM) -> BOOL {
+            let found = unsafe { &mut *(lp.0 as *mut (u32, Option<String>)) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(c, Some(&mut pid)) };
+            if pid != found.0 {
+                found.1 = exe_of(pid);
+                return false.into();
+            }
+            true.into()
+        }
+        let _ = EnumChildWindows(Some(h), Some(child), LPARAM(&mut found as *mut _ as isize));
+        Some(found.1.unwrap_or(exe))
+    }
+}
+
+/// Tytuł okna procesu; None, gdy nie ma go teraz na pasku zadań.
+pub fn title_of(pid: u32) -> Option<String> {
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(lp.0 as *mut (u32, Option<String>)) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid == found.0 && unsafe { is_task_window(h) } {
+            found.1 = Some(unsafe { crate::window_text(h) });
+        }
+        found.1.is_none().into()
+    }
+    let mut found = (pid, None::<String>);
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+    found.1.filter(|t| !t.is_empty())
+}
+
+impl Apps {
+    /// Przypięte skróty (kolejność alfabetyczna folderu) + otwarte okna.
+    // shortcut: kolejność przypięć z Windows 11 siedzi w binarnym Taskband\Favorites – żeby ją zachować, trzeba go odczytać.
+    pub fn refresh(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        let mut pinned: Vec<(String, PathBuf)> = pinned_dir()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+            .map(|p| (self.targets.entry(p.clone()).or_insert_with(|| link_target(&p)).clone(), p))
+            .collect();
+        pinned.sort_by(|a, b| a.1.cmp(&b.1));
+
+        let mut wins: Vec<(String, HWND)> = Vec::new();
+        unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+            let wins = unsafe { &mut *(lp.0 as *mut Vec<(String, HWND)>) };
+            if unsafe { is_task_window(h) } && !crate::tray::is_ours(h) {
+                if let Some(exe) = unsafe { window_exe(h) } {
+                    wins.push((exe, h));
+                }
+            }
+            true.into()
+        }
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut wins as *mut _ as isize));
+        }
+        let own = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+        wins.retain(|w| w.0 != own);
+
+        let mut list: Vec<App> = pinned
+            .into_iter()
+            .map(|(key, link)| App { key: if key.is_empty() { link.to_string_lossy().to_lowercase() } else { key }, link: Some(link), windows: vec![], active: false })
+            .collect();
+        // Okna programów uruchamianych przez launcher (Discord: Update.exe, Opera: launcher.exe) idą do przypiętego skrótu.
+        wins.iter_mut().for_each(|w| {
+            if let Some(a) = list.iter().find(|a| launched_by(&a.key, &w.0)) {
+                w.0 = a.key.clone();
+            }
+        });
+        for (exe, _) in &wins {
+            if !self.order.contains(exe) {
+                self.order.push(exe.clone());
+            }
+        }
+        self.order.retain(|k| wins.iter().any(|w| &w.0 == k));
+        for k in &self.order {
+            if !list.iter().any(|a| &a.key == k) {
+                list.push(App { key: k.clone(), link: None, windows: vec![], active: false });
+            }
+        }
+        for (exe, h) in wins {
+            if let Some(a) = list.iter_mut().find(|a| a.key == exe) {
+                a.active |= h == fg;
+                a.windows.push(h);
+            }
+        }
+        self.list = list;
+    }
+
+    /// Ikona aplikacji z pliku exe lub skrótu, pamiętana na stałe – jest ich tyle, ile aplikacji. `px` to bok, na jaki
+    /// będzie narysowana: większa od systemowych 32 px (przy skali 100%) powstaje osobno, żeby nie była rozmyta.
+    pub fn icon(&mut self, i: usize, px: i32) -> HICON {
+        let a = &self.list[i];
+        // Ikona z exe, bo ze skrótu Windows dokleja strzałkę; skróty do aplikacji ze Sklepu nie mają exe.
+        let src = a.key.clone();
+        *self.icons.entry(src.clone()).or_insert_with(|| unsafe {
+            let (mut path, mut big) = ([0u16; 260], [HICON::default()]);
+            if px > GetSystemMetrics(SM_CXICON) && src.encode_utf16().count() < path.len() {
+                path.iter_mut().zip(src.encode_utf16()).for_each(|(to, c)| *to = c);
+                PrivateExtractIconsW(&path, 0, px, px, Some(&mut big), None, 0);
+                if !big[0].is_invalid() {
+                    return big[0];
+                }
+            }
+            let mut fi = SHFILEINFOW::default();
+            SHGetFileInfoW(&HSTRING::from(src), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut fi), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+            fi.hIcon
+        })
+    }
+
+    /// Zwalnia ikony: dok zmienił rozmiar albo znika.
+    pub fn forget_icons(&mut self) {
+        for (_, i) in self.icons.drain() {
+            let _ = unsafe { DestroyIcon(i) };
+        }
+    }
+}
+
+impl Drop for Apps {
+    fn drop(&mut self) {
+        self.forget_icons();
+    }
+}
+
+impl App {
+    /// Klik: uruchom, przywróć ostatnie okno albo zminimalizuj aktywne.
+    pub fn click(&self) {
+        let a = self;
+        unsafe {
+            match a.windows.first() {
+                None => {
+                    if let Some(l) = &a.link {
+                        ShellExecuteW(None, w!("open"), &HSTRING::from(l.as_os_str()), None, None, SW_SHOWNORMAL);
+                    }
+                }
+                Some(&h) if a.active && a.windows.len() == 1 => {
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                }
+                Some(_) => {
+                    // Przy kilku oknach kolejne kliknięcia przechodzą po nich, zaczynając od ostatnio używanego.
+                    let h = if a.active { *a.windows.last().unwrap() } else { a.windows[0] };
+                    if IsIconic(h).as_bool() {
+                        let _ = ShowWindow(h, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+        }
+    }
+
+    /// Nowe okno aplikacji (środkowy przycisk).
+    pub fn launch(&self) {
+        let a = self;
+        let target = a.link.as_ref().map(|l| l.as_os_str().to_owned()).unwrap_or_else(|| a.key.clone().into());
+        unsafe {
+            ShellExecuteW(None, w!("open"), &HSTRING::from(target), None, None, SW_SHOWNORMAL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> Options {
+        Options::parse(Some(&JsonObject::Parse(&HSTRING::from(json)).unwrap()))
+    }
+
+    #[test]
+    fn braki_i_zle_wartosci_to_dawny_wyglad() {
+        let usual = Options {
+            mode: Mode::Windows, side: Side::Bottom, shape: Shape::Floating, size: Size::Medium, auto_hide: false,
+            chat: true, desktops: Desktops::Dots, tray: true, status: true, only_running: false, mark: Mark::Line,
+        };
+        assert_eq!((Options::parse(None), parse("{}")), (usual, usual));
+        assert_eq!(parse(r#"{"Taskbar":"dock"}"#), Options { mode: Mode::Dock, ..usual }, "plik sprzed tych ustawień");
+        assert_eq!(parse(r#"{"Taskbar":"boczny","DockSide":"top","Shape":"","DockSize":"XL","Desktops":"Dots","RunningMark":"ą"}"#), usual, "złe wartości");
+        assert_eq!(parse(r#"{"Taskbar":1,"DockSide":true,"Shape":null,"DockSize":[],"DockAutoHide":"true","ShowChat":0,"Desktops":{},"ShowTray":"nie","ShowStatus":null,"OnlyRunning":1,"RunningMark":2}"#), usual, "złe typy");
+        let all = r#"{"Taskbar":"top","DockSide":"right","Shape":"islands","DockSize":"large","DockAutoHide":true,"ShowChat":false,"Desktops":"numbers","ShowTray":false,"ShowStatus":false,"OnlyRunning":true,"RunningMark":"highlight"}"#;
+        assert_eq!(parse(all), Options {
+            mode: Mode::Top, side: Side::Right, shape: Shape::Islands, size: Size::Large, auto_hide: true,
+            chat: false, desktops: Desktops::Numbers, tray: false, status: false, only_running: true, mark: Mark::Highlight,
+        });
+    }
+
+    /// Okno ustawień musi znać te same klucze.
+    #[test]
+    fn te_same_klucze_w_ustawieniach() {
+        let (cs, rs) = (include_str!("../../Core/Settings.cs"), include_str!("taskbar.rs"));
+        let layout = cs.split("class LayoutSettings").nth(1).unwrap().split("\n}").next().unwrap();
+        let keys: Vec<&str> = layout.lines().filter_map(|l| l.split_once(" { get; set; }")?.0.rsplit(' ').next()).collect();
+        assert_eq!(keys.len(), 11, "{keys:?}");
+        for k in keys {
+            assert!(rs.contains(&format!("h!(\"{k}\")")), "wyspa nie czyta {k}");
+        }
+    }
+
+    #[test]
+    fn launchery() {
+        let la = r"c:\users\x\appdata\local\discord\update.exe";
+        assert!(launched_by(la, r"c:\users\x\appdata\local\discord\app-1.0.9\discord.exe"));
+        assert!(!launched_by(la, la), "ten sam exe łączy się wprost");
+        let steam = r"c:\program files (x86)\steam\steam.exe";
+        assert!(!launched_by(steam, r"c:\program files (x86)\steam\steamapps\common\gra\gra.exe"), "gra to nie Steam");
+        assert!(!launched_by(r"c:\windows\explorer.exe", r"c:\windows\system32\notepad.exe"));
+    }
+}

@@ -1,0 +1,13 @@
+Fonts embedded in Atoll. Ship this file and both licence files with the exe.
+
+Atoll Sans, Atoll Clock (AtollSans-*.ttf, AtollClock.ttf)
+  Modified versions of Google Sans Flex 5.000, Copyright 2015 The Google Sans Flex Authors
+  (https://github.com/googlefonts/googlesans-flex). SIL Open Font License 1.1: OFL-GoogleSansFlex.txt
+  Changes: static instances, subset of characters, renamed, tabular figures limited to digits, clock line metrics.
+
+Atoll Icons, Atoll Icons Fill (AtollIcons.ttf, AtollIconsFill.ttf)
+  Modified versions of Material Symbols Rounded 2.978, Copyright 2026 Google LLC
+  (https://github.com/google/material-design-icons). Apache License 2.0: LICENSE-MaterialSymbols.txt
+  Changes: static instances, subset of icons, renamed, ligatures removed, line metrics.
+
+Google, Google Sans and Google Sans Flex are trademarks of Google LLC. Atoll is not affiliated with Google.
