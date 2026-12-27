@@ -167,7 +167,12 @@ fn rgb(c: Color) -> Rgb {
     Rgb::new(r, g, b)
 }
 
-fn hex(c: Color) -> String {
+/// Kolor z pliku („#C2185B”).
+pub fn from_hex(s: &str) -> Option<Color> {
+    parse_hex(s).map(c)
+}
+
+pub fn hex(c: Color) -> String {
     let c = rgb(c);
     format!("#{:02X}{:02X}{:02X}", c.red, c.green, c.blue)
 }
@@ -550,9 +555,12 @@ fn compute(hwnd: HWND, mine: u32) -> bool {
     let accent = cfg.accent && (found.is_some() || cfg.parts.windows.is_some());
     let was_on = ACCENT_ON.swap(accent, Ordering::SeqCst);
     if accent && (changed || !was_on) {
-        backup_once();
-        write_values(&accent_values(&p));
-        announce_accent(hwnd.is_invalid());
+        if backup_once() {
+            write_values(&accent_values(&p));
+            announce_accent(hwnd.is_invalid());
+        } else {
+            ACCENT_ON.store(false, Ordering::SeqCst); // następne przeliczenie spróbuje znowu
+        }
     } else if !cfg.accent && restore_accent(&[Some(p), before], last, was_on) {
         announce_accent(hwnd.is_invalid());
     }
@@ -706,17 +714,22 @@ fn backup_in(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Kopia akcentu sprzed pierwszej zmiany (heks, wartość na linijkę); wraca po wyłączeniu opcji.
-fn backup_once() {
-    let Some(file) = backup_file().filter(|f| !f.exists()) else { return };
+/// Zwraca, czy kopia jest: bez niej akcentu nie wolno zmienić.
+fn backup_once() -> bool {
+    backup_file().is_some_and(|f| f.exists() || backup_to(&f))
+}
+
+fn backup_to(file: &std::path::Path) -> bool {
     let lines: Vec<String> = VALUES
         .iter()
         .map(|(k, n)| format!("{}\\{}={}", unsafe { k.to_string().unwrap_or_default() }, unsafe { n.to_string().unwrap_or_default() },
             read_value(*k, *n).iter().map(|b| format!("{b:02X}")).collect::<String>()))
         .collect();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let saved = crate::tools::write_atomic(file, &lines.join("\r\n"));
+    if let Err(e) = &saved {
+        crate::log(&format!("Akcent Windows zostaje, bo nie da się zapisać jego kopii: {e}"));
     }
-    let _ = std::fs::write(file, lines.join("\r\n"));
+    saved.is_ok()
 }
 
 /// Wartości z kopii w kolejności VALUES (pusta = nie istniała); None, gdy plik jest niepełny albo uszkodzony.
@@ -970,6 +983,17 @@ mod tests {
         for bad in [String::new(), line("203040FF"), file("0A"), file(&"€".repeat(8)), file(&"0A".repeat(32)).replace('=', ":")] {
             assert_eq!(parse_backup(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn bez_kopii_akcentu_nie_ma_zmiany() {
+        let dir = std::env::temp_dir().join(format!("akcent-{}", std::process::id()));
+        std::fs::write(&dir, "plik zamiast folderu").unwrap();
+        assert!(!backup_to(&dir.join("kopia.txt")), "nie ma gdzie zapisać");
+        std::fs::remove_file(&dir).unwrap();
+        assert!(backup_to(&dir.join("kopia.txt")));
+        assert!(parse_backup(&std::fs::read_to_string(dir.join("kopia.txt")).unwrap()).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Włączenie i wyłączenie opcji na podstawionym rejestrze. Podmienia HKCU i APPDATA całego procesu, więc osobno:

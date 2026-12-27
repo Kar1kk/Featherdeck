@@ -349,6 +349,8 @@ impl Chat {
         if talk.busy() || self.loading > 0 || self.draft.text.trim().is_empty() && self.images.is_empty() {
             return;
         }
+        // Zapamiętane przed złączeniem: pytanie bez odpowiedzi wnosi do ostatniej wiadomości także swoje stare obrazy.
+        let new_image = !self.images.is_empty();
         talk.msgs.push(Line { images: std::mem::take(&mut self.images), ..Line::new(Who::User, self.draft.take().trim()) });
         talk.forget();
         let history = alternating(talk.msgs.iter().filter(|m| m.who != Who::Error).map(Msg::from));
@@ -356,7 +358,7 @@ impl Chat {
         talk.turn += 1;
         let (turn, island, agent) = (talk.turn, island.0 as isize, self.agents[self.at].clone());
         let id = agent.id.clone();
-        talk.answer = Some(send(agent, history, move |e| {
+        talk.answer = Some(send(agent, history, new_image, move |e| {
             let mut inbox = INBOX.lock().unwrap();
             inbox.push((id.clone(), turn, e));
             if inbox.len() == 1 {
@@ -542,16 +544,16 @@ impl Turn {
 }
 
 /// `history` kończy się wiadomością użytkownika.
-fn send(agent: Agent, history: Vec<Msg>, on_event: impl Fn(Event) + Send + 'static) -> Handle {
+fn send(agent: Agent, history: Vec<Msg>, new_image: bool, on_event: impl Fn(Event) + Send + 'static) -> Handle {
     let turn = Turn { state: Arc::default(), on_event: Box::new(on_event) };
     let handle = Handle(turn.state.clone());
     std::thread::spawn(move || {
         let history = recent(&history);
         let r = match agent.kind {
             _ if agent.kind != Kind::Claude && agent.model.is_empty() => Err(tr("Ten agent nie ma jeszcze modelu. Wybierz go w ustawieniach na stronie „Czat”.", "This agent has no model yet. Choose one on the Chat page in settings.").into()),
-            Kind::Ollama => ollama(&agent, history, &turn).map(|_| None),
+            Kind::Ollama => ollama(&agent, history, new_image, &turn).map(|_| None),
             Kind::Claude => claude(&agent, history, &turn),
-            Kind::OpenAi => openai::ask(&agent, history, &turn).map(|_| None),
+            Kind::OpenAi => openai::ask(&agent, history, new_image, &turn).map(|_| None),
         };
         // Zwalnia gniazdo albo proces także wtedy, gdy rozmowa trzyma uchwyt dalej.
         halt(turn.disarm());
@@ -643,10 +645,11 @@ fn sees_images(agent: &Agent) -> Option<bool> {
     Some(can.into_iter().any(|c| c.GetString().is_ok_and(|c| c == "vision")))
 }
 
-fn ollama(agent: &Agent, history: &[Msg], turn: &Turn) -> Outcome {
+/// `new_image`: obraz jest w samym nowym pytaniu, więc da się go usunąć ze szkicu.
+fn ollama(agent: &Agent, history: &[Msg], new_image: bool, turn: &Turn) -> Outcome {
     let model = &agent.model;
     let blind = history.iter().any(|m| !m.images.is_empty()) && sees_images(agent) == Some(false);
-    if blind && history.last().is_some_and(|m| !m.images.is_empty()) {
+    if blind && new_image {
         return Err(trf!("Model {model} nie widzi obrazów. Usuń obraz albo wybierz innego agenta.", "The model {model} can’t see images. Remove the image or choose another agent."));
     }
     let body = if blind { ollama_body(agent, &without_images(history)) } else { ollama_body(agent, history) };
@@ -869,8 +872,10 @@ pub mod tests {
     /// Podstawiony serwer zamiast Ollamy.
     pub static FAKE_OLLAMA: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 
-    /// Wątek udający Ollamę: na każde pytanie odpowiada `parts`, po kawałku co `every`.
-    pub fn fake_ollama(parts: &'static [&'static str], every: Duration) {
+    /// Wątek udający Ollamę: na każde pytanie odpowiada `parts`, po kawałku co `every`. Po pierwszym czeka na znak od testu,
+    /// żeby odpowiedź nie skończyła się przed sprawdzeniem, że trwa.
+    pub fn fake_ollama(parts: &'static [&'static str], every: Duration) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         FAKE_OLLAMA.set(server.local_addr().unwrap()).unwrap();
         std::thread::spawn(move || {
@@ -883,15 +888,19 @@ pub mod tests {
                 let n = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
                 r.read_exact(&mut vec![0; n]).unwrap();
                 let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
-                for p in parts {
+                for (i, p) in parts.iter().enumerate() {
                     std::thread::sleep(every);
                     if writeln!(s, r#"{{"message":{{"content":{}}},"done":false}}"#, js(p)).is_err() {
                         break; // użytkownik przerwał odpowiedź
+                    }
+                    if i == 0 {
+                        let _ = wait.recv();
                     }
                 }
                 let _ = writeln!(s, r#"{{"done":true}}"#);
             }
         });
+        go
     }
 
     thread_local! {
@@ -998,26 +1007,29 @@ pub mod tests {
         let ok = r#"{"message":{"content":"kot"},"done":true}"#;
         let (addr, asked) = serve("127.0.0.1:0", vec![
             answer(r#"{"capabilities":["completion"]}"#), answer(r#"{"capabilities":["completion","vision"]}"#), answer(ok), answer("{}"), answer(ok), answer(ok),
-            answer(r#"{"capabilities":["completion"]}"#), answer(ok),
+            answer(r#"{"capabilities":["completion"]}"#), answer(ok), answer(r#"{"capabilities":["completion"]}"#), answer(ok),
         ]);
         OLLAMA_HERE.set(Some(addr));
         let agent = agent::defaults().remove(0);
         let (t, seen_events) = turn();
-        let e = ollama(&agent, &[seen("co to?")], &t).unwrap_err();
+        let e = ollama(&agent, &[seen("co to?")], true, &t).unwrap_err();
         assert!(e.contains("gemma4:12b nie widzi obrazów"), "{e}");
         assert!(asked.recv().unwrap().starts_with("POST /api/show"));
         for shows in [true, true, false] {
             // Drugi raz: starsza Ollama nie podaje możliwości, więc decyduje model. Trzeci: bez obrazu nie ma o co pytać.
-            ollama(&agent, &[if shows { seen("co to?") } else { msg(true, "cześć") }], &t).unwrap();
+            ollama(&agent, &[if shows { seen("co to?") } else { msg(true, "cześć") }], shows, &t).unwrap();
             let all: Vec<_> = (0..1 + shows as usize).map(|_| asked.recv().unwrap()).collect();
             assert!(all.last().unwrap().starts_with("POST /api/chat"));
         }
-        // Obraz z wcześniejszego pytania nie blokuje rozmowy.
-        ollama(&agent, &[seen("co to?"), msg(true, "a tekstem?")], &t).unwrap();
-        asked.recv().unwrap();
-        let sent = asked.recv().unwrap();
-        assert!(sent.contains("już niedostępny") && !sent.contains("\"images\""), "{sent}");
-        assert_eq!(*seen_events.lock().unwrap(), vec![Event::Delta("kot".into()); 4]);
+        // Obraz z wcześniejszego pytania nie blokuje rozmowy, także z pytania bez odpowiedzi, złączonego z nowym.
+        let old = [seen("co to?"), msg(true, "a tekstem?")];
+        for history in [old.to_vec(), alternating(old.into_iter())] {
+            ollama(&agent, &history, false, &t).unwrap();
+            asked.recv().unwrap();
+            let sent = asked.recv().unwrap();
+            assert!(sent.contains("już niedostępny") && !sent.contains("\"images\""), "{sent}");
+        }
+        assert_eq!(*seen_events.lock().unwrap(), vec![Event::Delta("kot".into()); 5]);
     }
 
     #[test]
@@ -1141,7 +1153,7 @@ pub mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let claude = agent.kind == Kind::Claude;
         let ask = Msg { images: vec![image::tests::sample(200, 100).jpeg], ..msg(true, "Ile to 9 razy 6 i jaki kolor ma lewa połowa obrazu? Odpowiedz jednym zdaniem.") };
-        let _handle = send(agent, vec![ask], move |e| _ = tx.send(e));
+        let _handle = send(agent, vec![ask], true, move |e| _ = tx.send(e));
         let mut parts = String::new();
         let full = loop {
             match rx.recv_timeout(Duration::from_secs(60)).expect("koniec odpowiedzi") {

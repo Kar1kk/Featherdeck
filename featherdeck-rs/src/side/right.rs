@@ -51,6 +51,8 @@ pub struct Right {
     /// Program, którego suwak jest rozwinięty (`sound::App::id`).
     app: Option<u32>,
     month: i32, // przesunięcie względem bieżącego
+    /// Dzień, którego lista jest otwarta w kalendarzu.
+    pub day: Option<calendar::Day>,
     power: bool,
     /// Restart albo wyłączenie po pierwszym kliknięciu, czeka na drugie.
     armed: Option<u8>,
@@ -74,7 +76,7 @@ pub struct Right {
 impl Default for Right {
     fn default() -> Self {
         Self {
-            tab: Tab::Calendar, field: Field::new(MAX_TODO_LEN, false), app: None, month: 0, power: false, armed: None, ticks: 0,
+            tab: Tab::Calendar, field: Field::new(MAX_TODO_LEN, false), app: None, month: 0, day: None, power: false, armed: None, ticks: 0,
             drawer: None, links: None, links_at: Default::default(), links_span: Default::default(),
             page: Default::default(), notes_at: Default::default(), todo_at: Default::default(), split: Default::default(), pictures: Default::default(),
         }
@@ -126,7 +128,7 @@ struct Data<'a> {
 
 impl Right {
     pub fn show_calendar(&mut self) {
-        self.tab = Tab::Calendar;
+        (self.tab, self.day) = (Tab::Calendar, None);
         self.page.at.set(f32::MAX); // na niskim ekranie kalendarz jest na samym dole
     }
 
@@ -136,7 +138,7 @@ impl Right {
             let _ = self.links_at.by(d) || self.page.by(d);
             return;
         }
-        let list = if y >= bottom { (self.tab == Tab::Todo).then_some(&self.todo_at) } else { (y >= notes).then_some(&self.notes_at) };
+        let list = if y >= bottom { (self.tab == Tab::Todo || self.day.is_some()).then_some(&self.todo_at) } else { (y >= notes).then_some(&self.notes_at) };
         // Najpierw lista pod kursorem, na jej końcu cały panel, a gdy ten się mieści – powiadomienia z dowolnego miejsca.
         if !list.is_some_and(|l| l.by(d)) && !self.page.by(d) && self.page.max.get() == 0.0 && y < bottom {
             self.notes_at.by(d);
@@ -210,10 +212,18 @@ impl Right {
 
         // Na niskim ekranie dolny blok schodzi poniżej krawędzi, a panel się przewija.
         const BLOCK: f32 = TAB_H + 40.0 + 28.0;
-        let bottom = rect(r.left, (r.bottom - BLOCK).max(y + NOTES_MIN + GAP), r.right - r.left, BLOCK);
+        // Rozwinięty kalendarz zabiera miejsce powiadomień; zostaje po nich sam nagłówek.
+        const TALL_MIN: f32 = 68.0 + 56.0 + 6.0 * 58.0;
+        let tall = d.tools.tall && self.tab == Tab::Calendar;
+        let bottom = if tall {
+            let top = y + 32.0 + GAP;
+            rect(r.left, top, r.right - r.left, (r.bottom - top).max(TALL_MIN))
+        } else {
+            rect(r.left, (r.bottom - BLOCK).max(y + NOTES_MIN + GAP), r.right - r.left, BLOCK)
+        };
         self.page.fit(bottom.bottom - r.top, r.bottom - r.top);
         self.split.set((y, bottom.top));
-        c.shifted_by(glide("powiadomienia", y), || self.notes(c, m, Rect { left: r.left, top: y, right: r.right, bottom: bottom.top - GAP }, d))?;
+        c.shifted_by(glide("powiadomienia", y), || self.notes(c, m, Rect { left: r.left, top: y, right: r.right, bottom: if tall { bottom.bottom } else { bottom.top - GAP } }, d, tall))?;
         c.shifted_by(glide("dół", bottom.top), || self.bottom(c, m, bottom, typing, d))
     }
 
@@ -224,10 +234,13 @@ impl Right {
         segments(c, m, Rect { bottom: inner.top + 40.0, ..inner }, [
             tab(Tab::Calendar, icons::CALENDAR_MONTH, tr("Kalendarz", "Calendar")), tab(Tab::Todo, icons::TASK_ALT, tr("Zadania", "Tasks")), tab(Tab::Timer, icons::TIMER, tr("Timer", "Timer")),
         ])?;
-        let body = Rect { left: inner.left + 4.0, top: inner.top + 52.0, right: inner.right - 4.0, bottom: inner.top + 52.0 + TAB_H };
+        let body = Rect { left: inner.left + 4.0, top: inner.top + 52.0, right: inner.right - 4.0, bottom: inner.bottom };
         c.motion.swap(c, "karta", self.tab as i64, body, sideways, || match self.tab {
-            Tab::Calendar => self.calendar(c, m, body, d),
-            Tab::Todo => self.todo(c, m, body, typing, d),
+            Tab::Calendar => c.motion.swap(c, "dzień", self.day.is_some() as i64, body, sideways, || match self.day {
+                Some(day) => self.day(c, m, body, typing, d, day),
+                None => self.calendar(c, m, body, d),
+            }),
+            Tab::Todo => self.todo(c, m, body, typing, d, None),
             Tab::Timer => timer(c, m, body, d),
         })
     }
@@ -417,7 +430,7 @@ impl Right {
 
     // -------------------------------------------------------------- powiadomienia
 
-    fn notes(&self, c: &Canvas, m: &Mouse, r: Rect, d: &Data) -> Result<()> {
+    fn notes(&self, c: &Canvas, m: &Mouse, r: Rect, d: &Data, folded: bool) -> Result<()> {
         let p = &c.pal;
         let head = Rect { left: r.left + 6.0, bottom: r.top + 32.0, ..r };
         c.text(tr("Powiadomienia", "Notifications"), STRONG, head, p.on_surface, 1.0, LEFT)?;
@@ -434,6 +447,9 @@ impl Right {
             c.text(tr("Wyczyść", "Clear"), LABEL, Rect { left: clear.left + 34.0, ..clear }, p.on_surface_variant, 1.0, LEFT)?;
         }
         let list = Rect { top: r.top + 36.0, ..r };
+        if folded {
+            return c.motion.ghosts(c, "powiadomienia", list, vec![]);
+        }
         if d.notes.is_empty() {
             c.motion.ghosts(c, "powiadomienia", list, vec![])?;
             let a = c.motion.from("nic nowego", 0.0, 1.0, FX);
@@ -533,33 +549,62 @@ impl Right {
         c.text(&name, TITLE, Rect { left: r.left + 10.0, ..title }, p.on_surface, 1.0, LEFT)?;
         icon_button(c, m, Act::Month(-1), icons::CHEVRON_LEFT, rect(r.right - 68.0, r.top, 32.0, 32.0), None, p.on_surface)?;
         icon_button(c, m, Act::Month(1), icons::CHEVRON_RIGHT, rect(r.right - 32.0, r.top, 32.0, 32.0), None, p.on_surface)?;
+        let tall = d.tools.tall;
+        icon_button(c, m, Act::CalendarTall, if tall { icons::EXPAND_MORE } else { icons::EXPAND_LESS }, rect(r.right - 104.0, r.top, 32.0, 32.0), None, p.on_surface)?;
         let grid = Rect { top: r.top + 34.0, ..r };
-        c.motion.swap(c, "miesiąc", self.month as i64, grid, sideways, || calendar::grid(c, grid, (y, mo), d.today, 1.0, (p.on_surface, p.on_surface_variant)))
+        c.motion.swap(c, "miesiąc", self.month as i64, grid, sideways, || {
+            if tall {
+                calendar::tall(c, grid, (y, mo), d.today, d.tools)?;
+                for (day, cell) in calendar::tall_days(grid, (y, mo)) {
+                    let a = Act::Day(Some(day));
+                    m.hits.push(a, cell);
+                    c.state(cell, 8.0, p.on_surface, m.heat(c, a), 1.0)?;
+                }
+                return Ok(());
+            }
+            for (day, cell) in calendar::days(grid, (y, mo)) {
+                let a = Act::Day(Some(day));
+                m.hits.push(a, cell);
+                c.state(calendar::round(cell), 16.0, p.on_surface, m.heat(c, a), 1.0)?;
+            }
+            calendar::grid(c, grid, (y, mo), d.today, &d.tools.marks(), (p.on_surface, p.on_surface_variant))
+        })
     }
 
-    fn todo(&self, c: &Canvas, m: &Mouse, r: Rect, typing: bool, d: &Data) -> Result<()> {
-        let (p, list) = (&c.pal, &d.tools.todo);
+    /// Zadania jednego dnia, otwarte kliknięciem w kalendarzu.
+    fn day(&self, c: &Canvas, m: &Mouse, r: Rect, typing: bool, d: &Data, day: calendar::Day) -> Result<()> {
+        icon_button(c, m, Act::Day(None), icons::ARROW_BACK, rect(r.left, r.top, 32.0, 32.0), None, c.pal.on_surface)?;
+        c.text(&calendar::names(day).1, TITLE, Rect { left: r.left + 40.0, bottom: r.top + 32.0, ..r }, c.pal.on_surface, 1.0, LEFT)?;
+        self.todo(c, m, Rect { top: r.top + 38.0, ..r }, typing, d, Some(day))
+    }
+
+    /// Wszystkie zadania albo tylko te z dnia `day`.
+    fn todo(&self, c: &Canvas, m: &Mouse, r: Rect, typing: bool, d: &Data, day: Option<calendar::Day>) -> Result<()> {
+        let p = &c.pal;
+        // Numer z całej listy, bo po nim trafia kliknięcie.
+        let list: Vec<_> = d.tools.todo.iter().enumerate().filter(|(_, t)| day.is_none() || t.day == day).collect();
+        let key = if day.is_some() { "zadania dnia" } else { "zadania" };
         let input = Rect { top: r.bottom - (2.0 * FIELD_PAD + 20.0), ..r };
         draw_field(c, m, Act::Input, &self.field, input, tr("Dodaj zadanie i wciśnij Enter", "Add a task and press Enter"), typing)?;
         let area = Rect { bottom: input.top - 8.0, ..r };
         if list.is_empty() {
-            c.motion.ghosts(c, "zadania", area, vec![])?;
-            return c.text(tr("Brak zadań", "No tasks"), BODY, area, p.on_surface_variant, c.motion.from("brak zadań", 0.0, 1.0, FX), MID);
+            c.motion.ghosts(c, key, area, vec![])?;
+            return c.text(tr("Brak zadań", "No tasks"), BODY, area, p.on_surface_variant, c.motion.from((key, "brak"), 0.0, 1.0, FX), MID);
         }
         // Długie zadanie zajmuje do trzech linijek; miejsce na krzyżyk jest zawsze, żeby tekst nie przeskakiwał.
-        let rows = list.iter().map(|t| c.para(&t.text, BODY, r.right - r.left - 40.0 - 38.0, 3)).collect::<Result<Vec<_>>>()?;
+        let rows = list.iter().map(|(_, t)| c.para(&if day.is_some() { t.text.clone() } else { t.dated(d.today) }, BODY, r.right - r.left - 40.0 - 38.0, 3)).collect::<Result<Vec<_>>>()?;
         let at = self.todo_at.fit(rows.iter().map(|p| p.h + TODO_H - 20.0).sum(), area.bottom - area.top);
         let mut y = area.top - at;
         // Zadania nie mają numerów: wyróżnia je treść, a powtórzone także kolejność.
-        let ids = crate::motion::ids(list.iter().map(|t| &t.text));
+        let ids = crate::motion::ids(list.iter().map(|(_, t)| &t.text));
         let places: Vec<_> = ids.into_iter().zip(&rows).map(|(id, para)| {
             let line = rect(r.left, y, r.right - r.left, para.h + TODO_H - 20.0);
             y = line.bottom;
             (id, line)
         }).collect();
         c.clip(area, || {
-            let shown = c.motion.list(c, "zadania", area, &places, at)?;
-            for (i, (((t, para), (id, line)), (dy, a))) in list.iter().zip(&rows).zip(places).zip(shown).enumerate() {
+            let shown = c.motion.list(c, key, area, &places, at)?;
+            for ((((i, t), para), (id, line)), (dy, a)) in list.into_iter().zip(&rows).zip(places).zip(shown) {
                 if line.bottom + dy.max(0.0) < area.top || line.top + dy.min(0.0) > area.bottom {
                     continue;
                 }
@@ -836,9 +881,17 @@ pub fn click(a: Act) {
         Act::NoteClose(id) => notes::dismiss(vec![id]),
         Act::NotesClear => notes::dismiss(notes::snapshot().0.iter().map(|n| n.id).collect()),
         Act::NotesAllow => crate::tools::open("ms-settings:privacy-notifications"),
-        Act::Tab(t) => view(&mut |v| v.tab = t),
+        Act::Tab(t) => view(&mut |v| (v.tab, v.day) = (t, None)),
+        Act::Day(day) => view(&mut |v| {
+            v.day = day;
+            v.todo_at = Default::default();
+        }),
         Act::Month(0) => view(&mut |v| v.month = 0),
         Act::Month(by) => view(&mut |v| v.month += by as i32),
+        Act::CalendarTall => tools(&mut |t| {
+            t.tall = !t.tall;
+            t.save();
+        }),
         Act::TodoCheck(i) => tools(&mut |t| {
             if let Some(x) = t.todo.get_mut(i as usize) {
                 x.done = !x.done;
@@ -852,9 +905,9 @@ pub fn click(a: Act) {
             }
         }),
         Act::Send => {
-            let mut text = String::new();
-            view(&mut |v| text = v.field.take());
-            tools(&mut |t| t.add_todo(&text));
+            let (mut text, mut day) = (String::new(), None);
+            view(&mut |v| (text, day) = (v.field.take(), v.day));
+            tools(&mut |t| t.add_todo(&text, day));
         }
         Act::TimerGo | Act::TimerReset | Act::TimerBreak(_) => {
             tools(&mut |t| match a {
@@ -917,7 +970,7 @@ mod tests {
             note(3, "Steam", "Pobieranie zakończone", "", 10_000),
         ];
         let mut tools = Tools::default();
-        tools.todo = [("Przygotować listę zakupów na weekend: pieczywo, warzywa, coś na obiad i środki czystości", false), ("Oddać książkę", true), ("Podlać kwiaty", false)].map(|(t, done)| Todo { text: t.into(), done }).to_vec();
+        tools.todo = [("Przygotować listę zakupów na weekend: pieczywo, warzywa, coś na obiad i środki czystości", false), ("Oddać książkę", true), ("Podlać kwiaty", false)].map(|(t, done)| Todo { text: t.into(), done, day: None }).to_vec();
         (q, notes, tools)
     }
 
@@ -1155,7 +1208,7 @@ mod tests {
             data.0.apps = apps(5);
             let mut s: All = (Canvas::new().unwrap(), Right::default(), mouse(None), false, data);
             step(&mut s, level, &[900]);
-            let changes: [(&str, &dyn Fn(&mut All)); 8] = [
+            let changes: [(&str, &dyn Fn(&mut All)); 10] = [
                 ("70-ruch-zasilanie", &|s| s.1.power = true),
                 ("71-ruch-suwak-programu", &|s| (s.1.power, s.1.app) = (false, Some(11))),
                 ("72-ruch-przelaczniki", &|s| {
@@ -1171,6 +1224,8 @@ mod tests {
                 ("75-ruch-karta-zadan", &|s| (s.1.tab, s.2.hover) = (Tab::Todo, None)),
                 ("76-ruch-usuniete-zadanie", &|s| { s.4.2.todo.remove(0); s.4.2.todo[1].done = true; }),
                 ("77-ruch-miesiac", &|s| (s.1.tab, s.1.month) = (Tab::Calendar, 1)),
+                ("80-ruch-rozwiniety-kalendarz", &|s| s.4.2.tall = true),
+                ("81-ruch-zwiniety-kalendarz", &|s| s.4.2.tall = false),
             ];
             for (name, change) in changes {
                 change(&mut s);
@@ -1217,6 +1272,31 @@ mod tests {
         todo.field.insert("Zadzwonić do serwisu");
         todo.armed = Some(2);
         shot("31-prawy-zadania", &todo, Some(Act::TodoCheck(0)), 1376.0, true);
+        let mut data = sample();
+        for (text, day) in [("Ogród · zamówić nasiona i doniczki", (2027, 1, 12)), ("Rower · serwis", (2027, 1, 12)), ("Auto · przegląd", (2026, 12, 22)), ("Paczka", (2026, 12, 21))] {
+            data.2.add_todo(text, Some(day));
+        }
+        data.2.colors = [("Ogród", "#C2185B"), ("Rower", "#00897B"), ("Paczka", "#5E35B1")].map(|(n, h)| (n.into(), crate::palette::from_hex(h).unwrap())).to_vec();
+        for (name, tab, month, day, hover) in [
+            ("38-kalendarz-kropki", Tab::Calendar, 0, None, Some((2026, 12, 9))), ("39-kalendarz-styczen", Tab::Calendar, 1, None, Some((2027, 1, 12))),
+            ("40-kalendarz-dzien", Tab::Calendar, 1, Some((2027, 1, 12)), None), ("41-zadania-z-datami", Tab::Todo, 0, None, None),
+        ] {
+            let mut c = Canvas::new().unwrap();
+            draw(&mut c, &Right { tab, month, day, ..Default::default() }, &mouse(hover.map(|h| Act::Day(Some(h)))), 948.0, false, &data, None);
+            shot::save(&c, name);
+        }
+        data.2.tall = true;
+        for (i, day) in (4..30).chain([8, 8, 8]).enumerate() {
+            data.2.add_todo(["Ogród · podlewanie", "Rower · nowy łańcuch"][i % 2], Some((2027, 1, day)));
+        }
+        data.2.todo.iter_mut().filter(|t| t.day == Some((2027, 1, 5))).for_each(|t| t.done = true);
+        for (name, h) in [("42-kalendarz-wysoki", 1376.0), ("43-kalendarz-wysoki-niski-ekran", 948.0)] {
+            let (mut c, v) = (Canvas::new().unwrap(), Right { month: 1, ..Default::default() });
+            draw(&mut c, &v, &mouse(None), h, false, &data, None);
+            v.page.at.set(f32::MAX);
+            draw(&mut c, &v, &mouse(Some(Act::Day(Some((2027, 1, 14))))), h, false, &data, None);
+            shot::save(&c, name);
+        }
         shot("32-prawy-timer-niski", &Right { tab: Tab::Timer, ..Default::default() }, Some(Act::Plan(4)), 1000.0, false);
         let mut low = Right::default();
         render(&low, &mouse(None), 712.0, false);

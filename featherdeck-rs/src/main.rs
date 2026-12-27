@@ -266,6 +266,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(claude::HOOK_ARG) {
         return claude::hook();
     }
+    if std::env::args().nth(1).is_some_and(|a| a.starts_with("chrome-extension://")) {
+        return quick::answer_browser();
+    }
     if std::env::args().nth(1).as_deref() == Some("--palette") {
         return palette::once();
     }
@@ -578,6 +581,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SETTINGCHANGE if wp.0 == SPI_SETDESKWALLPAPER.0 as usize => palette::refresh(hwnd),
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                bar::rescaled();
                 redraw();
                 dim::sync(true);
                 widgets::recolor(); // dawne miejsce widżetów może być już poza ekranem
@@ -718,7 +722,9 @@ fn show_top(shown: bool) {
     let changed = with_app(|a| {
         if shown && a.tucked() {
             a.island.canvas.motion.reset(); // od ostatniego razu zmienił się utwór i godzina
-            a.claude = claude::sessions();
+        }
+        if shown && !a.shown {
+            a.claude = claude::sessions(); // na kresce i w ukryciu nie działa zegar, który sprząta martwe sesje
         }
         a.away = None;
         let bare = a.bare && a.open;
@@ -1298,6 +1304,7 @@ fn take_keyboard(hwnd: HWND) {
         let typing = foreground() == hwnd;
         with_app(|a| (a.typing, a.back) = (typing, back));
         dim::raise(); // aktywne okno wchodzi nad przyciemnienie
+        bar::foreground_changed(); // zmian fokusu na własne okna nie dostajemy, a pasek Windows mógł zostać po Starcie
         if !typing {
             SetTimer(Some(hwnd), TIMER_LEAVE, CALL_DELAY, None); // Windows odmówił
         }
@@ -1832,11 +1839,13 @@ pub mod tests {
         with_app(|a| a.away = Some(Instant::now()));
         wait(600);
         assert!(visible() && through() && height() == island::THIN_H, "kreska przepuszcza kliknięcia");
+        with_app(|a| a.claude = vec![claude::Session::parse("working\n0\n\nmartwa\n").unwrap()]);
         cursor(mid, m.top);
         wait(300);
         let open = || with_app(|a| a.open) == Some(true);
         let leave = || unsafe { SendMessageW(hwnd, WM_TIMER, Some(WPARAM(TIMER_LEAVE)), None) };
         assert!(!through() && open() && height() > island::PILL_H, "z kreski od razu cała karta");
+        assert!(with_app(|a| a.claude.is_empty()) == Some(true), "sesja bez procesu znika przy otwarciu z kreski");
         leave();
         assert!(open(), "kursor dalej przy krawędzi, nad kartą");
         cursor(mid, m.top + 500);

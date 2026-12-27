@@ -73,9 +73,10 @@ public static class Store
     public static T? FromJson<T>(string json) => (T?)JsonSerializer.Deserialize(json, typeof(T), Json);
     public static T Clone<T>(T value) => FromJson<T>(ToJson(value))!;
 
+    /// <summary>Plik zajęty przez inny program zgłasza wyjątkiem: domyślne w jego miejscu skasowałyby przy najbliższym zapisie wszystko.</summary>
     public static AppSettings LoadSettings()
     {
-        var s = Read<AppSettings>(SettingsPath) ?? new AppSettings();
+        var s = Read<AppSettings>(SettingsPath, strict: true) ?? new AppSettings();
         Normalize(s);
         return s;
     }
@@ -173,7 +174,7 @@ public static class Store
     public static Dictionary<string, string> LoadApps() => Read<Dictionary<string, string>>(AppsPath) ?? new();
     public static void SaveApps(Dictionary<string, string> apps) => Write(AppsPath, ToJson(apps));
 
-    static T? Read<T>(string path) where T : class
+    static T? Read<T>(string path, bool strict = false) where T : class
     {
         for (int attempt = 0; attempt < 4; attempt++)
         {
@@ -182,7 +183,11 @@ public static class Store
                 if (!File.Exists(path)) return null;
                 return Tolerant<T>(File.ReadAllText(path));
             }
-            catch (IOException) { System.Threading.Thread.Sleep(25); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (strict && attempt == 3) throw;
+                System.Threading.Thread.Sleep(25);
+            }
             catch (Exception ex)
             {
                 Log.Write($"Nie udało się odczytać {Path.GetFileName(path)}: {ex.Message}");
@@ -248,7 +253,12 @@ public static class Store
     {
         Directory.CreateDirectory(Dir);
         string tmp = path + ".tmp";
-        File.WriteAllText(tmp, text);
+        // Najpierw dane na dysk: po zaniku prądu sama zmiana nazwy zostawiłaby pusty plik.
+        using (var f = File.Create(tmp))
+        {
+            f.Write(System.Text.Encoding.UTF8.GetBytes(text));
+            f.Flush(true);
+        }
         File.Move(tmp, path, true);
     }
 

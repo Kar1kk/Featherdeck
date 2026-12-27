@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use crate::{calendar::{self, Day, Mark}, palette::{self, Color}};
 use windows::{
     Data::Json::*, Win32::Foundation::*, Win32::System::DataExchange::*, Win32::System::Memory::*,
     Win32::System::Ole::*, Win32::UI::Shell::*, Win32::UI::WindowsAndMessaging::*, core::*,
@@ -16,6 +17,15 @@ const CLIP_BYTES: usize = 200_000; // dłuższy tekst nie trafia do historii; uc
 pub struct Todo {
     pub text: String,
     pub done: bool,
+    /// Dzień w kalendarzu.
+    pub day: Option<Day>,
+}
+
+impl Todo {
+    /// Treść z terminem na początku.
+    pub fn dated(&self, today: Day) -> String {
+        self.day.map_or_else(|| self.text.clone(), |d| format!("{} · {}", calendar::label(d, today), self.text))
+    }
 }
 
 #[derive(Default)]
@@ -24,6 +34,10 @@ pub struct Tools {
     pub todo: Vec<Todo>,
     pub clips: Vec<String>,
     pub shelf: Vec<String>,
+    /// Początek treści zadania i jego kolor w kalendarzu (`Colors` w pliku).
+    pub colors: Vec<(String, Color)>,
+    /// Kalendarz w prawym panelu rozwinięty do góry.
+    pub tall: bool,
 }
 
 impl Tools {
@@ -44,9 +58,15 @@ impl Tools {
             for i in 0..a.Size().unwrap_or(0) {
                 if let Ok(item) = a.GetObjectAt(i) {
                     let text = item.GetNamedString(h!("Text")).map(|s| s.to_string()).unwrap_or_default();
-                    t.todo.push(Todo { text, done: item.GetNamedBoolean(h!("Done")).unwrap_or(false) });
+                    let day = item.GetNamedString(h!("Day")).ok().and_then(|s| calendar::parse(&s.to_string()));
+                    t.todo.push(Todo { text, done: item.GetNamedBoolean(h!("Done")).unwrap_or(false), day });
                 }
             }
+            t.sort_todo();
+        }
+        t.tall = o.GetNamedBoolean(h!("CalendarTall")).unwrap_or(false);
+        if let Ok(a) = o.GetNamedObject(h!("Colors")) {
+            t.colors = a.into_iter().filter_map(|kv| Some((kv.Key().ok()?.to_string(), palette::from_hex(&kv.Value().ok()?.GetString().ok()?.to_string())?))).collect();
         }
         t
     }
@@ -64,10 +84,15 @@ impl Tools {
                 let item = JsonObject::new()?;
                 item.SetNamedValue(h!("Text"), &JsonValue::CreateStringValue(&HSTRING::from(&t.text))?)?;
                 item.SetNamedValue(h!("Done"), &JsonValue::CreateBooleanValue(t.done)?)?;
+                if let Some(d) = t.day {
+                    item.SetNamedValue(h!("Day"), &JsonValue::CreateStringValue(&HSTRING::from(calendar::iso(d)))?)?;
+                }
                 todo.Append(&item)?;
             }
             o.SetNamedValue(h!("Shelf"), &shelf)?;
             o.SetNamedValue(h!("Todo"), &todo)?;
+            self.save_colors(&o, std::fs::read_to_string(&path).ok().as_deref())?;
+            o.SetNamedValue(h!("CalendarTall"), &JsonValue::CreateBooleanValue(self.tall)?)?;
             o.SetNamedValue(h!("Tab"), &JsonValue::CreateStringValue(h!(""))?)?;
             write_atomic(&path, &o.Stringify()?.to_string()).map_err(|e| Error::new(E_FAIL, e.to_string()))
         })();
@@ -76,10 +101,40 @@ impl Tools {
         }
     }
 
-    pub fn add_todo(&mut self, text: &str) {
+    /// Kolory wpisuje się tylko ręcznie w pliku (`old`), więc zostaje dokładnie to, co w nim jest, także wpis z literówką.
+    /// Te z pamięci ratują je, gdy pliku nie ma albo jest nieczytelny.
+    fn save_colors(&self, o: &JsonObject, old: Option<&str>) -> Result<()> {
+        if let Some(old) = old.and_then(parse_json) {
+            return old.GetNamedValue(h!("Colors")).map_or(Ok(()), |v| o.SetNamedValue(h!("Colors"), &v));
+        }
+        let colors = JsonObject::new()?;
+        for (name, color) in &self.colors {
+            colors.SetNamedValue(&HSTRING::from(name), &JsonValue::CreateStringValue(&HSTRING::from(palette::hex(*color)))?)?;
+        }
+        o.SetNamedValue(h!("Colors"), &colors)
+    }
+
+    /// Kolor zadania według początku jego treści, bez względu na wielkość liter.
+    pub fn color(&self, text: &str) -> Option<Color> {
+        let text = text.to_lowercase();
+        self.colors.iter().find(|(name, _)| text.starts_with(&name.to_lowercase())).map(|x| x.1)
+    }
+
+    /// Kropki w kalendarzu: po jednej na niezrobione zadanie z datą.
+    pub fn marks(&self) -> Vec<Mark> {
+        self.todo.iter().filter(|t| !t.done).filter_map(|t| Some((t.day?, self.color(&t.text)))).collect()
+    }
+
+    /// Najpierw zadania z terminem, od najbliższego; reszta w kolejności dodania.
+    fn sort_todo(&mut self) {
+        self.todo.sort_by_key(|t| (t.day.is_none(), t.day));
+    }
+
+    pub fn add_todo(&mut self, text: &str, day: Option<Day>) {
         let text = text.trim();
         if !text.is_empty() {
-            self.todo.push(Todo { text: text.chars().take(MAX_TODO_LEN).collect(), done: false });
+            self.todo.push(Todo { text: text.chars().take(MAX_TODO_LEN).collect(), done: false, day });
+            self.sort_todo();
             self.save();
         }
     }
@@ -402,6 +457,40 @@ mod tests {
         let mut t = Tools { shelf: vec![away.clone(), r"C:\Windows".into()], ..Default::default() };
         t.prune_shelf(); // nic nie ubywa, więc nie zapisuje prawdziwego state.json
         assert_eq!(t.shelf, [away.as_str(), r"C:\Windows"]);
+    }
+
+    #[test]
+    fn zadania_z_terminem_najpierw() {
+        let mut t = Tools::default();
+        for (text, day) in [("a", None), ("b", Some((2027, 1, 12))), ("c", None), ("d", Some((2026, 12, 30))), ("e", Some((2027, 1, 12)))] {
+            t.add_todo(text, day);
+        }
+        assert_eq!(t.todo.iter().map(|t| t.text.as_str()).collect::<String>(), "dbeac");
+        let dated = |i: usize| crate::lang::test::with(false, || t.todo[i].dated((2026, 12, 29)));
+        assert_eq!((dated(0), dated(1), dated(3)), ("jutro · d".into(), "wt., 12 sty · b".into(), "a".into()));
+        t.colors = vec![("Ogród".into(), [1.0, 0.0, 1.0])];
+        t.todo.clear();
+        for text in ["ogród · nasiona", "Rower"] {
+            t.add_todo(text, Some((2027, 1, 8)));
+        }
+        assert_eq!(t.marks(), [((2027, 1, 8), Some([1.0, 0.0, 1.0])), ((2027, 1, 8), None)]);
+    }
+
+    #[test]
+    fn zapis_nie_kasuje_kolorow_z_pliku() {
+        let t = Tools { colors: vec![("Ogród".into(), [1.0, 0.0, 1.0])], ..Default::default() };
+        let memory = r##"{"Colors":{"Ogród":"#FF00FF"}}"##;
+        for (old, want) in [
+            (Some(r##"{"Todo":[],"Colors":{"Rower":"#00897B"}}"##), r##"{"Colors":{"Rower":"#00897B"}}"##), // dopisany przy działającej wyspie
+            (Some(r##"{"Colors":{"Rower":"#00897"}}"##), r##"{"Colors":{"Rower":"#00897"}}"##),            // literówka do poprawienia
+            (Some(r#"{"Todo":[]}"#), "{}"),                                                                  // usunięte ręcznie nie wracają
+            (Some(r#"{"Colors":"#), memory),
+            (None, memory),
+        ] {
+            let o = JsonObject::new().unwrap();
+            t.save_colors(&o, old).unwrap();
+            assert_eq!(o.Stringify().unwrap().to_string(), want, "{old:?}");
+        }
     }
 
     #[test]

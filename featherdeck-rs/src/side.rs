@@ -46,6 +46,8 @@ enum Act {
     NotesAllow,
     Tab(right::Tab),
     Month(i8), // przesunięcie; 0 = bieżący
+    Day(Option<crate::calendar::Day>), // lista zadań dnia; None = z powrotem do miesiąca
+    CalendarTall,
     TodoCheck(u16),
     TodoRemove(u16),
     TimerGo,
@@ -131,6 +133,7 @@ fn open(by_mouse: bool) {
             SetTimer(Some(hwnd), TIMER_AWAY, 100, None);
         } else {
             crate::focus(hwnd); // klawiatura i zamykanie po kliknięciu obok
+            crate::bar::foreground_changed(); // pasek Windows mógł zostać po Starcie
         }
         crate::dim::raise(); // nowe okno wchodzi nad przyciemnienie, a zmian fokusu na własne okna nie dostajemy
         SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
@@ -330,7 +333,12 @@ fn set_level(s: &Sheet, l: quick::Level, x: f32) {
 
 fn keyboard(hwnd: HWND, msg: u32, vk: u32) {
     if msg == WM_KEYDOWN && vk == VK_ESCAPE.0 as u32 {
-        return if with(|s| s.view.drawer.take()).flatten().is_some() { redraw() } else { close() };
+        let back = with(|s| {
+            let day = s.view.drawer.is_none() && s.view.day.take().is_some();
+            s.typing &= !day; // pole zniknęło razem z listą dnia
+            day || s.view.drawer.take().is_some()
+        });
+        return if back == Some(true) { redraw() } else { close() };
     }
     if with(|s| s.typing) != Some(true) {
         return;
@@ -448,18 +456,19 @@ mod tests {
         let settings = r#"{"Panels":{"Left":{"Key":"Ctrl+Alt+Shift+F21","Edge":true,"From":40},"Right":{"Key":"Ctrl+Alt+Shift+F22","Edge":true,"From":"x"}},"Palette":{"WindowsAccent":false}}"#;
         std::fs::write(dir.join(r"Featherdeck\settings.json"), settings).unwrap();
         let mut fake = HKEY::default();
+        let key = HSTRING::from(format!(r"Software\Featherdeck.Test.{}", std::process::id())); // HKCU jest wspólny dla równoległych przebiegów
         unsafe {
             std::env::set_var("APPDATA", &dir);
             let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Featherdeck.Test"));
-            RegCreateKeyW(HKEY_CURRENT_USER, w!(r"Software\Featherdeck.Test"), &mut fake).ok().unwrap();
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &key);
+            RegCreateKeyW(HKEY_CURRENT_USER, &key, &mut fake).ok().unwrap();
             RegOverridePredefKey(HKEY_CURRENT_USER, Some(fake)).ok().unwrap();
         }
         let result = std::panic::catch_unwind(run);
         unsafe {
             let _ = RegOverridePredefKey(HKEY_CURRENT_USER, None);
             let _ = RegCloseKey(fake);
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Featherdeck.Test"));
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &key);
         }
         let _ = std::fs::remove_dir_all(&dir);
         result.unwrap();
@@ -616,7 +625,7 @@ mod tests {
 
     fn run() {
         put_night();
-        fake_ollama(&["Pole ", "to √(p(p − a)(p − b)(p − c)), ", "gdzie p ", "to połowa ", "obwodu.", " Dla 3, 4, 5 ", "wychodzi 6."], Duration::from_millis(150));
+        let go = fake_ollama(&["Pole ", "to √(p(p − a)(p − b)(p − c)), ", "gdzie p ", "to połowa ", "obwodu.", " Dla 3, 4, 5 ", "wychodzi 6."], Duration::from_millis(150));
         let _one = unsafe { test_desktop() };
         let (hwnd, other) = test_island();
         access::reload(hwnd);
@@ -670,6 +679,7 @@ mod tests {
         panel_key();
         assert_eq!((is_open(), foreground(), typing()), (true, panel(), false));
         until("zwinięcie wyspy", || !expanded() && height() == small);
+        go.send(()).unwrap(); // reszta odpowiedzi dopiero teraz, więc na pewno dopisuje się przy otwartym panelu
         until("koniec odpowiedzi", || !last().1);
         assert!(last().0.ends_with("wychodzi 6."));
 
@@ -684,14 +694,21 @@ mod tests {
         pump(300);
         assert_eq!((night(), quick::state().night), ((4910, false), Some(true)));
         let bar = spot(Act::Level(Level::Night)).unwrap();
+        let hold = |on| crate::quick::tests::HOLD.store(on, std::sync::atomic::Ordering::Relaxed); // podgląd czeka, aż test go zobaczy
+        hold(true);
         send(panel(), WM_LBUTTONDOWN, 1, at(bar, 0.2));
         send(panel(), WM_MOUSEMOVE, 1, at(bar, 0.5));
         until("zapis siły z podglądem", || night() == (3850, true));
+        hold(false);
         send(panel(), WM_LBUTTONUP, 0, at(bar, 0.5));
         until("koniec podglądu", || night() == (3850, false));
+        let bar = spot(Act::Level(Level::Night)).unwrap(); // odczyt monitorów mógł dołożyć suwaki wyżej
         let p = mouse(panel(), at(bar, 0.5));
+        assert_eq!(with(|s| s.mouse.hover).flatten(), Some(Act::Level(Level::Night)), "kółko nie może trafić w prawdziwy monitor");
+        hold(true);
         send(panel(), WM_MOUSEWHEEL, 120 << 16, ((p.y as isize) << 16) | p.x as u16 as isize);
         until("krok kółkiem", || night() == (3744, true));
+        hold(false);
         until("koniec podglądu po kółku", || night() == (3744, false));
         assert_eq!(quick::state().on(Switch::Night), Some(true), "samo światło dalej włączone");
         with(|s| shot::save(&s.canvas, "91-calosc-panel"));
@@ -704,6 +721,26 @@ mod tests {
         send(panel(), WM_CHAR, 'z' as usize, 0);
         send(panel(), WM_CHAR, VK_RETURN.0 as usize, 0);
         assert_eq!(crate::with_app(|a| a.tools.todo.iter().map(|t| t.text.clone()).collect::<Vec<_>>()).unwrap(), ["z"]);
+
+        // Dzień w kalendarzu: zadanie dodane na jego liście dostaje datę, a Esc wraca do miesiąca zamiast zamykać panel.
+        press(panel(), at(spot(Act::Tab(right::Tab::Calendar)).unwrap(), 0.5));
+        press(panel(), at(spot(Act::Month(1)).unwrap(), 0.5));
+        let low = spot(Act::CalendarTall).unwrap().top;
+        press(panel(), at(spot(Act::CalendarTall).unwrap(), 0.5));
+        assert!(spot(Act::CalendarTall).unwrap().top < low, "rozwinięty kalendarz sięga wyżej");
+        press(panel(), at(spot(Act::CalendarTall).unwrap(), 0.5));
+        assert_eq!(spot(Act::CalendarTall).unwrap().top, low);
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let (y, m) = crate::calendar::shift((t.wYear as i32, t.wMonth as u32), 1);
+        let day = Some((y, m, 12));
+        press(panel(), at(spot(Act::Day(day)).unwrap(), 0.5));
+        press(panel(), at(spot(Act::Input).unwrap(), 0.5));
+        send(panel(), WM_CHAR, 't' as usize, 0);
+        send(panel(), WM_CHAR, VK_RETURN.0 as usize, 0);
+        assert_eq!(crate::with_app(|a| a.tools.todo.iter().map(|t| (t.text.clone(), t.day)).collect::<Vec<_>>()).unwrap(), [("t".into(), day), ("z".into(), None)]);
+        assert!(spot(Act::TodoCheck(0)).is_some() && spot(Act::TodoCheck(1)).is_none(), "na liście dnia tylko jego zadania");
+        esc(panel());
+        assert!(is_open() && spot(Act::Day(day)).is_some() && with(|s| s.typing) == Some(false));
         assert_eq!(chat::with(|c| c.draft.text.clone()).unwrap(), "");
 
         away();

@@ -46,6 +46,8 @@ struct Data {
     weather: Option<Weather>,
     /// Niezrobione zadania.
     todo: Vec<String>,
+    /// Dni z niezrobionymi zadaniami.
+    marks: Vec<calendar::Mark>,
     song: Option<Song>,
     /// Zmiana języka to też zmiana treści: karty trzeba narysować od nowa.
     english: bool,
@@ -70,12 +72,16 @@ impl Data {
     fn now(cfg: &Config) -> Self {
         let on = |p| cfg.parts.contains(&p);
         let t = unsafe { GetLocalTime() };
+        let today = (t.wYear as i32, t.wMonth as u32, t.wDay as u32);
         Data {
             clock: on(Part::Clock).then(|| clock_text(&t, cfg.hour12)),
-            today: (t.wYear as i32, t.wMonth as u32, t.wDay as u32),
+            today,
             weather: if on(Part::Weather) { weather::STATE.lock().unwrap().clone() } else { None },
             todo: if on(Part::Todo) {
-                crate::with_app(|a| a.tools.todo.iter().filter(|t| !t.done).map(|t| t.text.clone()).collect()).unwrap_or_default()
+                crate::with_app(|a| a.tools.todo.iter().filter(|t| !t.done).map(|t| t.dated(today)).collect()).unwrap_or_default()
+            } else { vec![] },
+            marks: if on(Part::Calendar) {
+                crate::with_app(|a| a.tools.marks()).unwrap_or_default()
             } else { vec![] },
             song: if on(Part::Media) {
                 crate::with_app(|a| Song { title: a.media.title.clone(), artist: a.media.artist.clone(), playing: a.media.playing, cover: a.media.cover.clone() })
@@ -247,7 +253,8 @@ fn update(tick: bool) {
             unsafe {
                 if stats {
                     SetTimer(Some(d.hwnd), TIMER_TICK, minute.min(if d.stats.ram == 0.0 { FIRST_MS } else { TICK_MS }), None);
-                } else if d.cfg.parts.iter().any(|p| !matches!(p, Part::Media | Part::Todo)) {
+                } else if d.cfg.parts.iter().any(|p| *p != Part::Media) {
+                    // Zadania też: „dziś” i „jutro” zmieniają się o północy.
                     SetTimer(Some(d.hwnd), TIMER_TICK, minute, None);
                 } else {
                     let _ = KillTimer(Some(d.hwnd), TIMER_TICK);
@@ -469,7 +476,7 @@ impl Desk<'_> {
         self.card(c, r, c.pal.card)?;
         let top = self.title(c, r, &format!("{} {y}", calendar::month_name(m)))? + 10.0;
         let colors = (self.ink(c, c.pal.on_card), self.ink(c, c.pal.on_card_variant));
-        calendar::grid(c, Rect { left: r.left + 12.0, top, right: r.right - 12.0, bottom: r.bottom - 10.0 }, (y, m), self.data.today, 1.0, colors)
+        calendar::grid(c, Rect { left: r.left + 12.0, top, right: r.right - 12.0, bottom: r.bottom - 10.0 }, (y, m), self.data.today, &self.data.marks, colors)
     }
 
     fn todo(&self, c: &Canvas, r: Rect) -> Result<()> {
@@ -581,7 +588,7 @@ pub mod tests {
         hwnd
     }
 
-    /// Bez wskaźników, zegara i pogody nie ma żadnego timera, a klatka powstaje tylko po zmianie treści.
+    /// Sama muzyka nie ma żadnego timera, a klatka powstaje tylko po zmianie treści.
     #[test]
     fn rysuje_tylko_po_zmianie() {
         let _one = unsafe { crate::tests::test_desktop() };
@@ -593,11 +600,11 @@ pub mod tests {
         let drawn = || with(|d| std::mem::take(&mut d.area) != RECT::default()).unwrap();
 
         let h = open(island, &only(r#""ShowTodo": true, "ShowMedia": true"#));
-        assert_eq!((shown(h), drawn(), timer(h)), (true, true, false));
+        assert_eq!((shown(h), drawn(), timer(h)), (true, true, true), "terminy zadań zmieniają się o północy");
         tick();
         changed();
         assert!(!drawn(), "nic się nie zmieniło");
-        crate::with_app(|a| a.tools.todo.push(crate::tools::Todo { text: "Podlać kwiaty".into(), done: false }));
+        crate::with_app(|a| a.tools.todo.push(crate::tools::Todo { text: "Podlać kwiaty".into(), done: false, day: None }));
         changed();
         assert!(drawn());
         crate::with_app(|a| a.media = crate::media::Media { title: "Utwór".into(), position: 5, ..Default::default() });
@@ -611,7 +618,7 @@ pub mod tests {
         assert!(drawn(), "ta sama treść w innym miejscu, np. po zmianie paska zadań");
 
         let h = open(island, &only(r#""ShowMedia": true"#));
-        assert!(shown(h));
+        assert!(shown(h) && !timer(h));
         crate::with_app(|a| a.media = Default::default());
         changed();
         assert!(!shown(h), "nic nie gra, więc nie ma czego pokazać");
@@ -641,7 +648,7 @@ pub mod tests {
         let todo = ["Przygotować listę zakupów na weekend: pieczywo, warzywa i coś na obiad", "Oddać książkę", "Podlać kwiaty", "Umówić wizytę", "Naładować aparat", "Kupić bilety", "Zadzwonić do serwisu"];
         let pixels = (0..64 * 64).flat_map(|i| [(i % 64 * 3) as u8, 70, (i / 64 * 3) as u8 + 60, 255]).collect();
         let song = Song { title: "Pierwszy śnieg nad miastem".into(), artist: "Przykładowy zespół".into(), playing: true, cover: Some(Arc::new(Cover { w: 64, h: 64, pixels })) };
-        let data = Data { clock: None, today: (2026, 12, 21), weather: Some(Weather { temp: 6.2, code: 61, day: false, hours }), todo: todo.map(String::from).to_vec(), song: Some(song), english: false };
+        let data = Data { clock: None, today: (2026, 12, 21), weather: Some(Weather { temp: 6.2, code: 61, day: false, hours }), todo: todo.map(String::from).to_vec(), marks: vec![((2026, 12, 21), None), ((2026, 12, 29), None), ((2026, 12, 29), Some([0.9, 0.1, 0.5]))], song: Some(song), english: false };
         (stats, data, Canvas::new().unwrap())
     }
 

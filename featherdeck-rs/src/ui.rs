@@ -85,6 +85,7 @@ const fn text(size: f32, weight: u16) -> Font {
     Font { face: Face::Text(weight), size }
 }
 
+pub const TINY: Font = text(10.0, 500);
 pub const SMALL: Font = text(12.0, 400);
 pub const LABEL: Font = text(12.0, 500);
 pub const BODY: Font = text(14.0, 400);

@@ -20,12 +20,13 @@ pub(super) fn body(agent: &Agent, history: &[Msg]) -> String {
     body + "]}"
 }
 
-pub(super) fn ask(agent: &Agent, history: &[Msg], turn: &Turn) -> Outcome {
+/// `new_image`: obraz jest w samym nowym pytaniu, więc da się go usunąć ze szkicu.
+pub(super) fn ask(agent: &Agent, history: &[Msg], new_image: bool, turn: &Turn) -> Outcome {
     let to = Server::parse(&agent.url)?;
-    ask_with(agent, history, turn, &to, key(&agent.id, &to))
+    ask_with(agent, history, new_image, turn, &to, key(&agent.id, &to))
 }
 
-fn ask_with(agent: &Agent, history: &[Msg], turn: &Turn, to: &Server, key: Option<String>) -> Outcome {
+fn ask_with(agent: &Agent, history: &[Msg], new_image: bool, turn: &Turn, to: &Server, key: Option<String>) -> Outcome {
     let mut headers = String::from("Content-Type: application/json\r\nAccept: text/event-stream\r\n");
     if let Some(k) = &key {
         // Znak nowej linii dopisałby własne nagłówki.
@@ -44,8 +45,8 @@ fn ask_with(agent: &Agent, history: &[Msg], turn: &Turn, to: &Server, key: Optio
         let images = history.iter().any(|m| !m.images.is_empty());
         // Starych obrazów nie da się usunąć z rozmowy, a powodu odmowy nie da się pewnie rozpoznać, więc druga próba idzie bez nich.
         // Nie po przeciążeniu serwera: wtedy model straciłby obraz, który widzi.
-        if images && !matches!(code, 401 | 408 | 429 | 501..) && history.last().is_some_and(|m| m.images.is_empty()) {
-            return ask_with(agent, &without_images(history), turn, to, key);
+        if images && !matches!(code, 401 | 408 | 429 | 501..) && !new_image {
+            return ask_with(agent, &without_images(history), false, turn, to, key);
         }
         return Err(refusal(code, &String::from_utf8_lossy(&text), agent, &to.host, key.as_deref(), images));
     }
@@ -135,7 +136,7 @@ fn network(e: &Error, host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{agent::Kind, halt, tests::{serve, turn}};
+    use crate::chat::{agent::Kind, alternating, halt, tests::{serve, turn}};
     use std::{sync::Arc, time::{Duration, Instant}};
 
     const KEY: &str = "tajny-klucz-123";
@@ -145,7 +146,7 @@ mod tests {
     }
 
     fn ask_to(agent: &Agent, history: &[Msg], turn: &Turn, key: Option<String>) -> Outcome {
-        ask_with(agent, history, turn, &Server::parse(&agent.url)?, key)
+        ask_with(agent, history, history.last().is_some_and(|m| !m.images.is_empty()), turn, &Server::parse(&agent.url)?, key)
     }
 
     fn msg(text: &str, image: bool) -> Msg {
@@ -231,13 +232,18 @@ mod tests {
     #[test]
     fn stary_obraz_nie_blokuje_rozmowy() {
         let ok = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n";
-        let (addr, asked) = serve("127.0.0.1:0", vec![answer("400 Bad", &[r#"{"error":"content must be a string"}"#]), answer("200 OK", &[ok])]);
-        let (t, seen) = turn();
-        ask_to(&agent(&format!("http://{addr}/v1")), &[msg("co to?", true), msg("a tekstem?", false)], &t, Some(KEY.into())).unwrap();
-        assert!(asked.recv().unwrap().contains("image_url"));
-        let second = asked.recv().unwrap();
-        assert!(second.contains("już niedostępny") && !second.contains("image_url") && second.contains(KEY), "{second}");
-        assert_eq!(*seen.lock().unwrap(), [Event::Delta("a".into())]);
+        let refused = || answer("400 Bad", &[r#"{"error":"content must be a string"}"#]);
+        let (addr, asked) = serve("127.0.0.1:0", vec![refused(), answer("200 OK", &[ok]), refused(), answer("200 OK", &[ok])]);
+        let (a, (t, seen)) = (agent(&format!("http://{addr}/v1")), turn());
+        let old = [msg("co to?", true), msg("a tekstem?", false)];
+        // Drugi raz: pytanie z obrazem nie doczekało się odpowiedzi, więc jest złączone z nowym.
+        for history in [old.to_vec(), alternating(old.into_iter())] {
+            ask_with(&a, &history, false, &t, &Server::parse(&a.url).unwrap(), Some(KEY.into())).unwrap();
+            assert!(asked.recv().unwrap().contains("image_url"));
+            let second = asked.recv().unwrap();
+            assert!(second.contains("już niedostępny") && !second.contains("image_url") && second.contains(KEY), "{second}");
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![Event::Delta("a".into()); 2]);
     }
 
     #[test]

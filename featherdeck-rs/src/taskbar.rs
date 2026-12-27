@@ -1,7 +1,7 @@
 //! Pasek zadań Windows: tryb z ustawień, chowanie (z przywróceniem po awarii) i lista aplikacji
 //! (przypięte skróty + otwarte okna pogrupowane po pliku exe) dla doku lub górnego paska wyspy.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, time::SystemTime};
 use windows::{
     Data::Json::JsonObject, Win32::Foundation::*, Win32::Graphics::Dwm::*, Win32::Storage::FileSystem::*, Win32::System::Com::*,
     Win32::System::Threading::*, Win32::UI::Shell::*, Win32::UI::WindowsAndMessaging::*, core::*,
@@ -193,8 +193,8 @@ pub fn hide() {
 }
 
 /// Pasek jest widoczny tylko przy otwartym Starcie albo wyszukiwaniu. Ukrytego okna Windows sam nie wysunie,
-/// a pokazanego sam nie schowa: wysuwałoby się potem przy krawędzi.
-pub fn only_with_start() {
+/// a pokazanego sam nie schowa: wysuwałoby się potem przy krawędzi. Zwraca, czy właśnie go schowało.
+pub fn only_with_start() -> bool {
     unsafe {
         let front = GetForegroundWindow();
         let bars = taskbars();
@@ -202,14 +202,15 @@ pub fn only_with_start() {
             for h in bars {
                 let _ = ShowWindowAsync(h, SW_SHOWNA);
             }
-            return;
+            return false;
         }
         // Pasek z fokusem jest właśnie klikany; schowa go następna zmiana okna.
         if !bars.iter().any(|&h| IsWindowVisible(h).as_bool()) || bars.contains(&front) {
-            return;
+            return false;
         }
     }
     hide();
+    true
 }
 
 /// Start albo wyszukiwanie Windows.
@@ -247,8 +248,12 @@ pub struct Apps {
     pub list: Vec<App>,
     /// Kolejność nieprzypiętych w kolejności pojawienia się, żeby ikony nie skakały przy zmianie fokusu.
     order: Vec<String>,
-    icons: HashMap<String, HICON>,
-    targets: HashMap<PathBuf, String>,
+    /// Ikona i data pliku, z którego pochodzi.
+    icons: HashMap<String, (Option<SystemTime>, HICON)>,
+    /// Zastąpione ikony. Zwalniane dopiero z resztą, bo dok rozpoznaje obrazki po uchwycie, a Windows mógłby dać go nowej ikonie.
+    old_icons: Vec<HICON>,
+    /// Data skrótu i program, na który wskazuje.
+    targets: HashMap<PathBuf, (Option<SystemTime>, String)>,
 }
 
 fn pinned_dir() -> Option<PathBuf> {
@@ -267,6 +272,34 @@ fn link_target(link: &std::path::Path) -> String {
         let _ = sl.GetPath(&mut buf, std::ptr::null_mut(), 0);
         let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
         String::from_utf16_lossy(&buf[..n]).to_lowercase()
+    }
+}
+
+fn changed(file: &str) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+thread_local! {
+    /// Programy, których plik się zmienił: powłoka do końca naszego procesu oddaje ich starą ikonę, więc lista przeżywa też zmianę trybu paska.
+    static REPLACED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::default();
+}
+
+/// `direct`: prosto z pliku, z pominięciem pamięci ikon powłoki.
+fn load_icon(src: &str, px: i32, direct: bool) -> HICON {
+    unsafe {
+        let (mut path, mut big) = ([0u16; 260], [HICON::default()]);
+        let usual = GetSystemMetrics(SM_CXICON);
+        let px = px.max(usual);
+        if (direct || px > usual) && src.encode_utf16().count() < path.len() {
+            path.iter_mut().zip(src.encode_utf16()).for_each(|(to, c)| *to = c);
+            PrivateExtractIconsW(&path, 0, px, px, Some(&mut big), None, 0);
+            if !big[0].is_invalid() {
+                return big[0];
+            }
+        }
+        let mut fi = SHFILEINFOW::default();
+        SHGetFileInfoW(&HSTRING::from(src), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut fi), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        fi.hIcon
     }
 }
 
@@ -374,6 +407,14 @@ pub fn title_of(pid: u32) -> Option<String> {
 }
 
 impl Apps {
+    /// Program ze skrótu, czytany od nowa, gdy instalator albo ponowne przypięcie zmieni plik skrótu.
+    fn target(&mut self, link: &std::path::Path, date: Option<SystemTime>) -> String {
+        if self.targets.get(link).is_none_or(|t| t.0 != date) {
+            self.targets.insert(link.to_owned(), (date, link_target(link)));
+        }
+        self.targets[link].1.clone()
+    }
+
     /// Przypięte skróty (kolejność alfabetyczna folderu) + otwarte okna.
     // shortcut: kolejność przypięć z Windows 11 siedzi w binarnym Taskband\Favorites – żeby ją zachować, trzeba go odczytać.
     pub fn refresh(&mut self) {
@@ -383,9 +424,9 @@ impl Apps {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
-            .map(|p| (self.targets.entry(p.clone()).or_insert_with(|| link_target(&p)).clone(), p))
+            .map(|e| (e.path(), e.metadata().and_then(|m| m.modified()).ok()))
+            .filter(|(p, _)| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+            .map(|(p, date)| (self.target(&p, date), p))
             .collect();
         pinned.sort_by(|a, b| a.1.cmp(&b.1));
 
@@ -432,33 +473,36 @@ impl Apps {
                 a.windows.push(h);
             }
         }
+        // Aktualizacja mogła zmienić ikonę, a to widać dopiero po uruchomieniu programu od nowa.
+        let ran = |k: &str| self.list.iter().any(|a| a.key == k && !a.windows.is_empty());
+        let started: Vec<String> = list.iter().filter(|a| !a.windows.is_empty() && !ran(&a.key)).map(|a| a.key.clone()).collect();
+        started.iter().for_each(|k| self.recheck_icon(k));
         self.list = list;
     }
 
-    /// Ikona aplikacji z pliku exe lub skrótu, pamiętana na stałe – jest ich tyle, ile aplikacji. `px` to bok, na jaki
+    /// Zapomina ikonę, jeśli plik programu jest już inny niż wtedy, gdy ją wczytano.
+    fn recheck_icon(&mut self, key: &str) {
+        if self.icons.get(key).is_some_and(|i| i.0 != changed(key)) {
+            self.old_icons.extend(self.icons.remove(key).map(|i| i.1));
+            REPLACED.with_borrow_mut(|r| r.insert(key.to_owned()));
+        }
+    }
+
+    /// Ikona aplikacji z pliku exe lub skrótu, pamiętana, dopóki program nie ruszy ze zmienionego pliku. `px` to bok, na jaki
     /// będzie narysowana: większa od systemowych 32 px (przy skali 100%) powstaje osobno, żeby nie była rozmyta.
     pub fn icon(&mut self, i: usize, px: i32) -> HICON {
         let a = &self.list[i];
         // Ikona z exe, bo ze skrótu Windows dokleja strzałkę; skróty do aplikacji ze Sklepu nie mają exe.
         let src = a.key.clone();
-        *self.icons.entry(src.clone()).or_insert_with(|| unsafe {
-            let (mut path, mut big) = ([0u16; 260], [HICON::default()]);
-            if px > GetSystemMetrics(SM_CXICON) && src.encode_utf16().count() < path.len() {
-                path.iter_mut().zip(src.encode_utf16()).for_each(|(to, c)| *to = c);
-                PrivateExtractIconsW(&path, 0, px, px, Some(&mut big), None, 0);
-                if !big[0].is_invalid() {
-                    return big[0];
-                }
-            }
-            let mut fi = SHFILEINFOW::default();
-            SHGetFileInfoW(&HSTRING::from(src), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut fi), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-            fi.hIcon
-        })
+        let direct = REPLACED.with_borrow(|r| r.contains(&src));
+        self.icons.entry(src.clone()).or_insert_with(|| (changed(&src), load_icon(&src, px, direct))).1
     }
 
     /// Zwalnia ikony: dok zmienił rozmiar albo znika.
     pub fn forget_icons(&mut self) {
-        for (_, i) in self.icons.drain() {
+        let keys: Vec<String> = self.icons.keys().cloned().collect();
+        keys.iter().for_each(|k| self.recheck_icon(k)); // później nie byłoby już widać, że plik się zmienił
+        for i in self.icons.drain().map(|(_, (_, i))| i).chain(self.old_icons.drain(..)) {
             let _ = unsafe { DestroyIcon(i) };
         }
     }
@@ -512,6 +556,56 @@ mod tests {
 
     fn parse(json: &str) -> Options {
         Options::parse(Some(&JsonObject::Parse(&HSTRING::from(json)).unwrap()))
+    }
+
+    #[test]
+    fn zmieniony_skrot_czytany_od_nowa() {
+        let (link, mut a) = (PathBuf::from(r"C:\nie-ma\a.lnk"), Apps::default());
+        a.targets.insert(link.clone(), (None, r"c:\stary.exe".into()));
+        assert_eq!(a.target(&link, None), r"c:\stary.exe");
+        assert_eq!(a.target(&link, Some(SystemTime::UNIX_EPOCH)), "", "nowa data: stary program nie zostaje");
+    }
+
+    #[test]
+    fn nowa_ikona_po_zmianie_pliku() {
+        let file = std::env::temp_dir().join(format!("ikona-{}.exe", std::process::id()));
+        std::fs::write(&file, "stary").unwrap();
+        let (key, mut a) = (file.to_string_lossy().into_owned(), Apps::default());
+        a.icons.insert(key.clone(), (changed(&key), HICON::default()));
+        a.recheck_icon(&key);
+        assert!(a.icons.contains_key(&key), "ten sam plik: ikona zostaje");
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        a.recheck_icon(&key);
+        assert_eq!((a.icons.len(), a.old_icons.len()), (0, 1));
+        assert!(REPLACED.take().contains(&key), "następna ikona prosto z pliku");
+        a.icons.insert(key.clone(), (None, HICON::default()));
+        a.forget_icons();
+        assert!(REPLACED.with_borrow(|r| r.contains(&key)), "także po zmianie rozmiaru albo trybu");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// Powłoka oddaje starą ikonę podmienionego pliku, więc przy zwykłym rozmiarze dok też musi czytać z pliku.
+    #[test]
+    fn ikona_podmienionego_pliku_w_zwyklym_rozmiarze() {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, GetBitmapBits};
+        let pixels = |icon: HICON| unsafe {
+            let (mut info, mut bits) = (ICONINFO::default(), vec![0u8; 256 * 256 * 4]);
+            GetIconInfo(icon, &mut info).unwrap();
+            let n = GetBitmapBits(info.hbmColor, bits.len() as i32, bits.as_mut_ptr().cast());
+            let _ = (DeleteObject(info.hbmColor.into()), DeleteObject(info.hbmMask.into()), DestroyIcon(icon));
+            bits.truncate(n as usize);
+            bits
+        };
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let file = std::env::temp_dir().join(format!("podmieniony-{}.exe", std::process::id()));
+        let path = file.to_string_lossy().into_owned();
+        std::fs::copy(windows.join("regedit.exe"), &file).unwrap();
+        let old = pixels(load_icon(&path, 20, false));
+        std::fs::copy(windows.join("explorer.exe"), &file).unwrap();
+        let new = pixels(load_icon(&path, 20, true));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!new.is_empty() && new != old);
+        assert_eq!(new, pixels(load_icon(&windows.join("explorer.exe").to_string_lossy(), 20, true)));
     }
 
     #[test]

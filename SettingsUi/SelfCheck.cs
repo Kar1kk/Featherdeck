@@ -247,6 +247,15 @@ internal sealed partial class SettingsWindow
         Is(Store.MakeStrict() && !Store.MakeStrict() && Store.LoadSettings().SongProgress == "dots", "zbędny przecinek w ustawieniach");
         File.WriteAllText(Store.SettingsPath, saved);
 
+        // Plik zajęty przez inny program to nie brak ustawień: domyślne nadpisałyby go przy najbliższym zapisie.
+        bool refused = false;
+        using (File.Open(Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            try { Store.LoadSettings(); } catch (IOException) { refused = true; }
+            Is(refused && Store.DesktopSwitch() == null, "zajęte ustawienia odczytane jako domyślne");
+        }
+        Is(File.ReadAllText(Store.SettingsPath) == saved && !File.Exists(Store.SettingsPath + ".uszkodzona"), "zajęte ustawienia uznane za uszkodzone");
+
         // Kopia ustawień Windows: bez zapisanego oryginału nie ma zmiany, a uszkodzony plik zostaje na dysku.
         string value = "1";
         var tweak = new Tweaks.Tweak { Id = "proba", Group = "", Title = "Próba", Read = () => value, Write = v => value = v };

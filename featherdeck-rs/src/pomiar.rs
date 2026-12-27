@@ -91,7 +91,7 @@ fn jeden_przebieg() {
     app.tracking = true; // kursora tu nie ma, więc Windows od razu zgłosiłby odjechanie
     app.media = media::Media { title: "Jak powstają zorze polarne".into(), artist: "Przykładowy kanał".into(), playing: true, end: 18_000_000_000, ..Default::default() };
     app.tools.clips = (0..12).map(|i| format!("Skopiowany tekst numer {i}")).collect();
-    app.tools.todo = (0..5).map(|i| tools::Todo { text: format!("Zadanie numer {i}"), done: i == 1 }).collect();
+    app.tools.todo = (0..5).map(|i| tools::Todo { text: format!("Zadanie numer {i}"), done: i == 1, day: None }).collect();
     APP.set(Some(app));
     chat::sample(0, &[(chat::Who::User, "Jak policzyć pole trójkąta?"), (chat::Who::Model, "Użyj **wzoru Herona**.\n- policz p = (a + b + c) / 2\n- pole to √(p(p − a)(p − b)(p − c))")], false, false, "");
     notes::set_for_tests(&[(1, "Spotkanie"), (2, "Urodziny"), (3, "Przypomnienie")]);

@@ -27,7 +27,15 @@ internal static class SettingsApp
         }
 
         if (shot == null && !check && Store.MakeStrict()) Store.NotifyIsland();
-        Loc.Set(Store.LoadSettings().Language);
+        int Busy(Exception ex)
+        {
+            Loc.Set(null);
+            Log.Write("Ustawienia zajęte przez inny program: " + ex.Message);
+            if (shot == null && !check) MessageBox.Show(Loc.T("Coś poszło nie tak:") + "\n" + ex.Message, "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return 1;
+        }
+        try { Loc.Set(Store.LoadSettings().Language); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Busy(ex); }
         // Paleta M3 wyspy jest zawsze ciemna, więc okno też.
         var app = new Application { ThemeMode = ThemeMode.Dark };
         M3.Install(app);
@@ -37,7 +45,9 @@ internal static class SettingsApp
             e.Handled = true;
             MessageBox.Show(Loc.T("Coś poszło nie tak:") + "\n" + e.Exception.Message, "Featherdeck", MessageBoxButton.OK, MessageBoxImage.Warning);
         };
-        var window = new SettingsWindow(page);
+        SettingsWindow window;
+        try { window = new SettingsWindow(page); } // czyta plik drugi raz
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Busy(ex); }
         if (shot != null || check)
         {
             // Poza ekranem i bez fokusu, żeby nie przeszkadzać komuś, kto pracuje na komputerze.

@@ -464,8 +464,8 @@ struct Device {
 
 #[derive(Default)]
 struct Bluetooth {
-    /// Urządzenia, które umie połączyć sterownik dźwięku, i liczba sparowanych, przy której je sprawdzono.
-    audio: (usize, Vec<GUID>),
+    /// Urządzenia, które umie połączyć sterownik dźwięku (ostatni udany odczyt).
+    audio: Vec<GUID>,
     /// Ostatni odczyt baterii.
     battery: HashMap<u128, (Instant, Option<u8>)>,
 }
@@ -615,10 +615,9 @@ fn audio_controls(only: Option<u64>) -> Result<Vec<(GUID, IKsControl)>> {
 impl Source for Bluetooth {
     fn read(&mut self) -> std::result::Result<Vec<Row>, Trouble> {
         let list = paired().map_err(|_| Trouble::Failed)?;
-        if self.audio.0 != list.len() {
-            let mut audio: Vec<GUID> = audio_controls(None).unwrap_or_default().into_iter().map(|a| a.0).collect();
-            audio.dedup();
-            self.audio = (list.len(), audio);
+        // Za każdym razem: po włączeniu radia sterowniki dźwięku dochodzą później niż lista urządzeń.
+        if let Ok(a) = audio_controls(None) {
+            self.audio = a.into_iter().map(|a| a.0).collect();
         }
         for d in &list {
             let id = d.container.to_u128();
@@ -628,7 +627,7 @@ impl Source for Bluetooth {
                 self.battery.insert(id, (Instant::now(), battery(&d.container)));
             }
         }
-        Ok(devices(list, &self.audio.1, |c| self.battery.get(&c.to_u128())?.1))
+        Ok(devices(list, &self.audio, |c| self.battery.get(&c.to_u128())?.1))
     }
 
     fn set(&mut self, id: u64, on: bool) -> std::result::Result<u64, &'static str> {
@@ -891,7 +890,7 @@ pub mod test {
             let r = b.read().map(|r| (r.len(), r.iter().filter(|r| r.on).count(), r.iter().filter(|r| r.icon != icons::BLUETOOTH).count()));
             println!("Bluetooth (wszystkie, połączone, z rozpoznanym rodzajem): {r:?} w {:?}", t.elapsed());
         }
-        println!("ze sterownikiem dźwięku: {}, z baterią: {}", b.audio.1.len(), b.battery.values().filter(|b| b.1.is_some()).count());
+        println!("ze sterownikiem dźwięku: {}, z baterią: {}", b.audio.len(), b.battery.values().filter(|b| b.1.is_some()).count());
         let before = handles();
         for _ in 0..10 {
             let _ = Bluetooth::default().read();

@@ -9,6 +9,7 @@
 use crate::{access, dim, sound, system::{self, Plan, Toggle, Volume}, taskbar};
 use std::{
     cell::RefCell,
+    io::{Read, Write},
     sync::{Mutex, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::*},
     time::Duration,
 };
@@ -659,6 +660,10 @@ fn pace(saved: u64, now: u64) -> Duration {
 /// Suwak może być trzymany bez ruchu. Koniec zamiast z komunikatów myszy bierzemy ze stanu przycisku i istnienia panelu,
 /// bo puszczenie na innym pulpicie (Win+L, UAC) ani zamknięcie panelu komunikatu nie daje.
 fn dragging() -> bool {
+    #[cfg(test)]
+    if tests::HOLD.load(Relaxed) {
+        return true;
+    }
     access::mouse_down() && unsafe { FindWindowW(w!("Featherdeck.Side"), None) }.is_ok()
 }
 
@@ -698,6 +703,19 @@ fn dnd_selected() -> Result<bool> {
 fn set_dnd(on: bool) -> Result<()> {
     let id = if on { w!("Microsoft.QuietHoursProfile.PriorityOnly") } else { w!("Microsoft.QuietHoursProfile.Unrestricted") };
     unsafe { quiet_hours()?.put_UserSelectedProfile(id).ok() }
+}
+
+/// Pytanie wtyczki z Opery (`opera-messenger`): przeglądarka uruchamia program na jedną odpowiedź i podaje adres wtyczki.
+pub fn answer_browser() {
+    let _ = std::io::stdin().read_exact(&mut [0; 4]); // bez czekania na pytanie przeglądarka mogłaby trafić na zamknięty potok
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _ = std::io::stdout().write_all(&browser_message(dnd_selected().unwrap_or(false)));
+}
+
+/// Długość w 4 bajtach, potem JSON.
+fn browser_message(dnd: bool) -> Vec<u8> {
+    let json = format!(r#"{{"dnd":{dnd}}}"#);
+    [&(json.len() as u32).to_ne_bytes(), json.as_bytes()].concat()
 }
 
 // ------------------------------------------------------------------ jasność monitorów (DDC/CI)
@@ -908,6 +926,9 @@ pub mod tests {
     use std::cell::Cell;
     use windows::Win32::{System::LibraryLoader::*, UI::Input::KeyboardAndMouse::*};
 
+    /// Udaje przytrzymany przycisk: podgląd trwa, aż test go zobaczy, a nie 0,6 s.
+    pub static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
     /// Wpisy światła nocnego w rejestrze; woła to tylko test, który najpierw podmienił HKCU.
     pub fn put_night() {
         write_blob(NIGHT, OFF).unwrap();
@@ -920,6 +941,12 @@ pub mod tests {
     }
 
     const OFF: &[u8] = b"CB\x01\0\x0a\x02\x01\0\x2a\x06\x80\xe2\xcf\xaa\x06\x2a\x2b\x0e\x13CB\x01\0\xd0\x0a\x02\xc6\x14\x80\x80\xb4\xb3\xfc\xe8\x85\xed\x01\0\0\0\0";
+
+    #[test]
+    fn odpowiedz_dla_przegladarki() {
+        assert_eq!(browser_message(true), b"\x0c\0\0\0{\"dnd\":true}");
+        assert_eq!(browser_message(false), b"\x0d\0\0\0{\"dnd\":false}");
+    }
 
     #[test]
     fn nocne_swiatlo_zapis_i_odczyt() {

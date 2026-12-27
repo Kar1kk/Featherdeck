@@ -29,6 +29,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_RESERVE: usize = 1;
 const TIMER_STATUS: usize = 2; // bateria, Bluetooth, siła Wi-Fi i zmiana urządzenia audio
 const STATUS_MS: u32 = 60_000;
+const TIMER_TASKBAR: usize = 3;
+/// Windows potrafi pokazać schowany pasek jeszcze raz: po starcie wyspy i na końcu animacji po zamknięciu Startu (ok. 0,45 s).
+const TASKBAR_MS: u32 = 1000;
 /// Chowany dok: tyle po odjechaniu kursora i tyle poza dokiem to jeszcze nie odjechanie, jak w prawym panelu.
 const AWAY: Duration = Duration::from_millis(400);
 const AWAY_GAP: f32 = 24.0;
@@ -373,6 +376,7 @@ fn apply(island: HWND, opt: Options) {
     unsafe {
         SetTimer(Some(tray_hwnd), TIMER_STATUS, STATUS_MS, None);
         SetTimer(Some(tray_hwnd), TIMER_RESERVE, RESERVE_DELAY, None);
+        SetTimer(Some(tray_hwnd), TIMER_TASKBAR, TASKBAR_MS, None);
     }
 }
 
@@ -417,8 +421,9 @@ pub fn set_hidden(hidden: bool) {
 
 /// Zmieniło się aktywne okno: pasek Windows ma być widoczny tylko przy Starcie i wyszukiwaniu.
 pub fn foreground_changed() {
-    if with_bar(|_| ()).is_some() {
-        taskbar::only_with_start();
+    let Some(hwnd) = with_bar(|b| b.strips[0].hwnd) else { return };
+    if taskbar::only_with_start() {
+        unsafe { SetTimer(Some(hwnd), TIMER_TASKBAR, TASKBAR_MS, None) };
     }
 }
 
@@ -427,9 +432,18 @@ pub fn explorer_restarted() {
     if with_bar(|_| ()).is_some() && tray::explorer_restarted() {
         taskbar::hide();
         // Nowy Explorer nie zna naszych appbarów.
-        with_bar(|b| b.strips.iter_mut().for_each(|s| s.reserved = None));
+        with_bar(|b| {
+            b.strips.iter_mut().for_each(|s| s.reserved = None);
+            unsafe { SetTimer(Some(b.strips[0].hwnd), TIMER_TASKBAR, TASKBAR_MS, None) };
+        });
         redraw_all();
     }
+}
+
+/// Paski biorą skalę i monitor od wyspy, a ona mogła dowiedzieć się o zmianie dopiero po nich.
+pub fn rescaled() {
+    with_bar(|b| b.apps.forget_icons());
+    redraw_all();
 }
 
 pub fn redraw_all() {
@@ -1039,6 +1053,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_STRIP_APPBAR if wp.0 == ABN_STATECHANGE as usize => {
                 SetTimer(Some(hwnd), TIMER_RESERVE, RESERVE_DELAY, None);
+            }
+            WM_TIMER if wp.0 == TIMER_TASKBAR => {
+                let _ = KillTimer(Some(hwnd), TIMER_TASKBAR);
+                foreground_changed();
             }
             WM_TIMER if wp.0 == TIMER_RESERVE => {
                 let _ = KillTimer(Some(hwnd), TIMER_RESERVE);
